@@ -20,7 +20,16 @@ cd Sketch2CAD
 py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+pip install -e .
 ```
+
+Generate synthetic flat patterns (PNG + DXF + ground-truth JSON per sample):
+
+```powershell
+python -m sketch2cad.synthetic --n 100 --out data/synthetic/clean --seed 0
+```
+
+The ground-truth format is described in [docs/ground_truth_format.md](docs/ground_truth_format.md).
 
 `requirements.txt` installs the CPU build of PyTorch. For an NVIDIA GPU, install the CUDA build from [pytorch.org](https://pytorch.org/get-started/locally/) first.
 
