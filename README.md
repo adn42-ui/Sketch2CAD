@@ -57,6 +57,14 @@ Convert a photo of a sketch to DXF (give the part's real overall width and heigh
 python -m sketch2cad.convert path\to\photo.jpg --width-mm 200 --height-mm 150
 ```
 
+Labelling real photos: run `convert` on the photo, open the DXF in any CAD program (LibreCAD, QCAD, Fusion, AutoCAD...) and fix it by hand, keeping the `CUT`, `BEND_UP`, `BEND_DOWN` and `BEND_NOTES` layers. Then import it back as ground truth. The sheet thickness is stored in the DXF header; if your CAD program dropped it, add `--thickness T` (mm):
+
+```powershell
+python -m sketch2cad.dxf_import fixed.dxf --out label.json
+```
+
+Warnings (unclosed loops, missing bend notes, ignored layers) are printed. Method and limits are in the `dxf_import.py` docstring.
+
 End-to-end accuracy on simulated photos: `python -m sketch2cad.bench_reconstruct --n 150 --both`, baseline in [docs/reconstruct_baseline.txt](docs/reconstruct_baseline.txt).
 
 See each preprocessing and detection step on your own photo:

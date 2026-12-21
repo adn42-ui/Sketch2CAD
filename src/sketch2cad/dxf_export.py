@@ -21,6 +21,10 @@ CUT_LAYER = "CUT"
 BEND_LAYERS = {"up": "BEND_UP", "down": "BEND_DOWN"}
 NOTES_LAYER = "BEND_NOTES"
 
+#: Header custom properties (read back by dxf_import).
+THICKNESS_VAR = "SKETCH2CAD_THICKNESS"
+SCHEMA_VAR = "SKETCH2CAD_SCHEMA"
+
 
 def _add_loop(msp, loop: Loop) -> None:
     for seg in loop.segments:
@@ -44,6 +48,9 @@ def to_dxf(pattern: FlatPattern, include_notes: bool = True) -> Drawing:
     doc = ezdxf.new("R2010", setup=True)  # setup=True loads standard linetypes
     doc.units = ezdxf.units.MM
     doc.header["$MEASUREMENT"] = 1  # metric
+    # Thickness is not geometry, so keep it in the header for dxf_import.
+    doc.header.custom_vars.append(THICKNESS_VAR, repr(float(pattern.thickness)))
+    doc.header.custom_vars.append(SCHEMA_VAR, str(pattern.schema_version))
 
     doc.layers.add(CUT_LAYER, color=7)
     doc.layers.add(BEND_LAYERS["up"], color=3, linetype="DASHED")
