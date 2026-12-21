@@ -29,6 +29,12 @@ Generate synthetic flat patterns (PNG + DXF + ground-truth JSON per sample):
 python -m sketch2cad.synthetic --n 100 --out data/synthetic/clean --seed 0
 ```
 
+Add `--shapes varied` for L/T/U outlines, notches, tabs, chamfered/filleted corners and rectangular cutouts (default `classic` is rectangles only):
+
+```powershell
+python -m sketch2cad.synthetic --shapes varied --n 100 --out data/synthetic/varied --seed 0
+```
+
 Turn them into hand-drawn sketches and simulated phone photos (labels stay aligned):
 
 ```powershell

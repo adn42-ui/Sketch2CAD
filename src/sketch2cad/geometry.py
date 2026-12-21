@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Union
 
+import numpy as np
+
 SCHEMA_VERSION = "0.1"
 
 #: Two points closer than this (mm) count as the same point.
@@ -146,6 +148,51 @@ def segment_from_dict(d: dict) -> Segment:
 
 
 # --------------------------------------------------------------------------- #
+# Polyline intersection helpers (used by validation)
+# --------------------------------------------------------------------------- #
+
+
+def _orient(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """Cross product (b - a) x (c - a), broadcast over the leading axes."""
+    return (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (b[..., 1] - a[..., 1]) * (c[..., 0] - a[..., 0])
+
+
+def _on_segment(a: np.ndarray, b: np.ndarray, p: np.ndarray, eps: float) -> np.ndarray:
+    """True where p lies inside the bounding box of segment ab (p assumed collinear)."""
+    return (
+        (np.minimum(a[..., 0], b[..., 0]) - eps <= p[..., 0])
+        & (p[..., 0] <= np.maximum(a[..., 0], b[..., 0]) + eps)
+        & (np.minimum(a[..., 1], b[..., 1]) - eps <= p[..., 1])
+        & (p[..., 1] <= np.maximum(a[..., 1], b[..., 1]) + eps)
+    )
+
+
+def segment_pairs_touch(a0, a1, b0, b1, eps: float = 1e-9) -> np.ndarray:
+    """Vectorised segment-segment test. Inputs are (n, 2) and (m, 2) arrays of
+    endpoints; returns an (n, m) boolean matrix that is True where segment
+    ``a[i]`` crosses or touches segment ``b[j]`` (touching includes sharing an
+    endpoint and collinear overlap).
+    """
+    a0, a1 = np.asarray(a0, float)[:, None, :], np.asarray(a1, float)[:, None, :]
+    b0, b1 = np.asarray(b0, float)[None, :, :], np.asarray(b1, float)[None, :, :]
+    d1, d2 = _orient(b0, b1, a0), _orient(b0, b1, a1)
+    d3, d4 = _orient(a0, a1, b0), _orient(a0, a1, b1)
+    proper = (d1 * d2 < 0) & (d3 * d4 < 0)
+    touch = (
+        ((np.abs(d1) <= eps) & _on_segment(b0, b1, a0, eps))
+        | ((np.abs(d2) <= eps) & _on_segment(b0, b1, a1, eps))
+        | ((np.abs(d3) <= eps) & _on_segment(a0, a1, b0, eps))
+        | ((np.abs(d4) <= eps) & _on_segment(a0, a1, b1, eps))
+    )
+    return proper | touch
+
+
+def _closed_edges(points: list[Point]) -> tuple[np.ndarray, np.ndarray]:
+    pts = np.array([[p.x, p.y] for p in points], dtype=float)
+    return pts, np.roll(pts, -1, axis=0)
+
+
+# --------------------------------------------------------------------------- #
 # Loops (outer boundary, internal cutouts)
 # --------------------------------------------------------------------------- #
 
@@ -216,6 +263,24 @@ class Loop:
 
     def distance_to_point(self, p: Point) -> float:
         return min(seg.distance_to_point(p) for seg in self.segments)
+
+    def is_simple(self, arc_samples: int = 16, eps: float = 1e-9) -> bool:
+        """True if the outline never crosses or touches itself (a full circle counts)."""
+        if len(self.segments) == 1:
+            return True
+        a0, a1 = _closed_edges(self.ordered_points(arc_samples=arc_samples))
+        hit = segment_pairs_touch(a0, a1, a0, a1, eps)
+        n = len(a0)
+        idx = np.arange(n)
+        gap = np.abs(idx[:, None] - idx[None, :])
+        non_adjacent = (gap > 1) & (gap < n - 1)  # edges that do not share a vertex
+        return not bool((hit & non_adjacent).any())
+
+    def intersects(self, other: Loop, arc_samples: int = 16, eps: float = 1e-9) -> bool:
+        """True if the two outlines cross or touch."""
+        a0, a1 = _closed_edges(self.ordered_points(arc_samples=arc_samples))
+        b0, b1 = _closed_edges(other.ordered_points(arc_samples=arc_samples))
+        return bool(segment_pairs_touch(a0, a1, b0, b1, eps).any())
 
     def to_dict(self) -> dict:
         return {"segments": [s.to_dict() for s in self.segments]}
@@ -329,6 +394,9 @@ class FlatPattern:
                 problems.append(f"cutout {i}: {e}")
                 loops_ok = False
 
+        if loops_ok:
+            problems.extend(self._validate_loops())
+
         for i, seg in enumerate(self.boundary.segments):
             if isinstance(seg, Arc) and seg.radius <= 0:
                 problems.append(f"boundary segment {i}: arc radius must be positive")
@@ -345,6 +413,10 @@ class FlatPattern:
                 other = self.holes[j]
                 if h.center.distance_to(other.center) < h.radius + other.radius - tol:
                     problems.append(f"hole {i}: overlaps hole {j}")
+            if loops_ok:
+                for j, cutout in enumerate(self.cutouts):
+                    if cutout.contains(h.center) or cutout.distance_to_point(h.center) < h.radius - tol:
+                        problems.append(f"hole {i}: overlaps cutout {j}")
 
         for i, b in enumerate(self.bends):
             if b.direction not in ("up", "down"):
@@ -359,7 +431,52 @@ class FlatPattern:
                 for name, p in (("start", b.start), ("end", b.end)):
                     if self.boundary.distance_to_point(p) > tol:
                         problems.append(f"bend {i}: {name} point is not on the boundary")
+                problems.extend(self._validate_bend_path(i, b, tol))
 
+        return problems
+
+    def _validate_loops(self) -> list[str]:
+        """Self-intersection, and cutouts inside the boundary and apart from each other."""
+        problems: list[str] = []
+        if not self.boundary.is_simple():
+            problems.append("boundary: crosses or touches itself")
+        for i, cutout in enumerate(self.cutouts):
+            if not cutout.is_simple():
+                problems.append(f"cutout {i}: crosses or touches itself")
+            elif cutout.intersects(self.boundary):
+                problems.append(f"cutout {i}: crosses or touches the boundary")
+            elif not self.boundary.contains(cutout.ordered_points()[0]):
+                problems.append(f"cutout {i}: is outside the boundary")
+        for i, a in enumerate(self.cutouts):
+            for j in range(i):
+                b = self.cutouts[j]
+                if a.intersects(b):
+                    problems.append(f"cutout {i}: overlaps cutout {j}")
+                elif a.contains(b.ordered_points()[0]) or b.contains(a.ordered_points()[0]):
+                    problems.append(f"cutout {i}: is nested with cutout {j}")
+        return problems
+
+    def _validate_bend_path(self, i: int, b: BendLine, tol: float) -> list[str]:
+        """The bend must run through the part: inside the boundary and clear of cutouts and holes."""
+        problems: list[str] = []
+        length = b.line.length
+        if length <= tol:
+            return problems
+        ux, uy = (b.end.x - b.start.x) / length, (b.end.y - b.start.y) / length
+        trim = min(0.01, length / 4)  # ends sit on the boundary; test the part between them
+        inner0 = Point(b.start.x + ux * trim, b.start.y + uy * trim)
+        inner1 = Point(b.end.x - ux * trim, b.end.y - uy * trim)
+        mid = Point((b.start.x + b.end.x) / 2, (b.start.y + b.end.y) / 2)
+        a0, a1 = np.array([[inner0.x, inner0.y]]), np.array([[inner1.x, inner1.y]])
+        for name, loop in [("boundary", self.boundary)] + [(f"cutout {j}", c) for j, c in enumerate(self.cutouts)]:
+            e0, e1 = _closed_edges(loop.ordered_points())
+            if segment_pairs_touch(a0, a1, e0, e1).any():
+                problems.append(f"bend {i}: crosses the {name}")
+        if not self.boundary.contains(mid):
+            problems.append(f"bend {i}: runs outside the boundary")
+        for j, h in enumerate(self.holes):
+            if Line(b.start, b.end).distance_to_point(h.center) < h.radius - tol:
+                problems.append(f"bend {i}: crosses hole {j}")
         return problems
 
     # ---- JSON -------------------------------------------------------------- #
