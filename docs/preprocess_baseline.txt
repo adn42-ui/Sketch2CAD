@@ -1,0 +1,12 @@
+samples: 300   paper found: 300 (100.0%)
+ corner_err_px: mean 0.736   median 0.686   p10 0.469   p90 1.053
+  point_err_mm: mean 0.183   median 0.180   p10 0.162   p90 0.205
+ ink_precision: mean 0.963   median 0.994   p10 0.880   p90 1.000
+    ink_recall: mean 0.993   median 1.000   p10 0.993   p90 1.000
+by style:
+  marker                   n=54   ink precision 0.947  recall 1.000
+  marker + graph paper     n=19   ink precision 0.972  recall 1.000
+  pen                      n=98   ink precision 0.949  recall 0.997
+  pen + graph paper        n=37   ink precision 0.958  recall 0.986
+  pencil                   n=60   ink precision 0.987  recall 0.982
+  pencil + graph paper     n=32   ink precision 0.989  recall 0.993

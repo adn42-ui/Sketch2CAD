@@ -250,10 +250,14 @@ def sketchify(
     info: RenderInfo,
     rng: np.random.Generator,
     style: SketchStyle | None = None,
-) -> tuple[np.ndarray, SketchStyle]:
+    return_ink: bool = False,
+):
     """Render ``pattern`` as a hand-drawn sketch on paper (BGR uint8).
 
-    Pixel coordinates follow ``info`` exactly, so labels map with ``info.to_px``.
+    Returns ``(image, style)``, or ``(image, style, ink)`` with ``return_ink=True``,
+    where ``ink`` is the true per-pixel ink coverage in [0, 1] (a perfect
+    segmentation label). Pixel coordinates follow ``info`` exactly, so labels
+    map with ``info.to_px``.
     """
     style = style or SketchStyle.sample(rng, info.px_per_mm)
     h, w = info.height_px, info.width_px
@@ -277,4 +281,7 @@ def sketchify(
 
     paper = _paper(rng, info, style)
     out = paper * (1 - alpha) + np.array(style.ink_bgr, np.float32) * alpha
-    return np.clip(out, 0, 255).astype(np.uint8), style
+    img = np.clip(out, 0, 255).astype(np.uint8)
+    if return_ink:
+        return img, style, ink.clip(0, 1)
+    return img, style

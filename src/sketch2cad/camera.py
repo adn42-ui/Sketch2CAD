@@ -1,8 +1,9 @@
 """Simulate photographing a paper sketch with a phone.
 
-The paper is placed on a desk background with random rotation and perspective
-tilt, then lighting gradients, shadows, colour cast, blur, sensor noise and
-JPEG compression are applied.
+The paper is placed on a desk and viewed through a pinhole camera that is
+tilted away from straight-down (so perspective is physically consistent: a
+real rectangle seen by a real lens). Then lighting gradients, shadows, colour
+cast, blur, sensor noise and JPEG compression are applied.
 
 The geometric part is a single homography ``H`` (3x3) from sketch pixels to
 photo pixels, returned with the image, so every ground-truth point can be
@@ -20,8 +21,10 @@ import numpy as np
 
 @dataclass
 class CameraParams:
-    rotation_deg: float
-    perspective: float  # max corner displacement as a fraction of paper size
+    rotation_deg: float  # in-plane rotation of the paper on the desk
+    tilt_x_deg: float  # camera pitch relative to looking straight down
+    tilt_y_deg: float  # camera yaw relative to looking straight down
+    focal_frac: float  # focal length / long side of the photo (phones: ~0.7-1.1)
     fill: float  # paper size relative to frame
     light_gradient: float
     vignette: float
@@ -36,7 +39,9 @@ class CameraParams:
     def sample(cls, rng: np.random.Generator) -> CameraParams:
         return cls(
             rotation_deg=float(np.clip(rng.normal(0, 6), -20, 20)),
-            perspective=float(rng.uniform(0.0, 0.08)),
+            tilt_x_deg=float(np.clip(rng.normal(0, 12), -35, 35)),
+            tilt_y_deg=float(np.clip(rng.normal(0, 12), -35, 35)),
+            focal_frac=float(rng.uniform(0.7, 1.1)),
             fill=float(rng.uniform(0.6, 0.92)),
             light_gradient=float(rng.uniform(0.0, 0.35)),
             vignette=float(rng.uniform(0.0, 0.3)),
@@ -62,22 +67,38 @@ def _background(rng, h: int, w: int) -> np.ndarray:
     return np.clip(base * (1 + texture[..., None]), 0, 255).astype(np.float32)
 
 
+def _rotation(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
+    rx, ry, rz = (math.radians(a) for a in (rx_deg, ry_deg, rz_deg))
+    Rx = np.array([[1, 0, 0], [0, math.cos(rx), -math.sin(rx)], [0, math.sin(rx), math.cos(rx)]])
+    Ry = np.array([[math.cos(ry), 0, math.sin(ry)], [0, 1, 0], [-math.sin(ry), 0, math.cos(ry)]])
+    Rz = np.array([[math.cos(rz), -math.sin(rz), 0], [math.sin(rz), math.cos(rz), 0], [0, 0, 1]])
+    return Rx @ Ry @ Rz
+
+
 def _paper_quad(rng, w: int, h: int, out_w: int, out_h: int, p: CameraParams) -> np.ndarray:
-    """Where the sketch's four corners land in the photo (TL, TR, BR, BL)."""
-    for _ in range(50):
-        scale = p.fill * min(out_w / w, out_h / h)
-        pw, ph = w * scale, h * scale
-        cx = out_w / 2 + rng.uniform(-1, 1) * max(0.0, (out_w - pw) / 2) * 0.5
-        cy = out_h / 2 + rng.uniform(-1, 1) * max(0.0, (out_h - ph) / 2) * 0.5
-        a = math.radians(p.rotation_deg)
-        rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
-        corners = np.array([[-pw / 2, -ph / 2], [pw / 2, -ph / 2], [pw / 2, ph / 2], [-pw / 2, ph / 2]])
-        corners = corners @ rot.T + [cx, cy]
-        corners += rng.uniform(-1, 1, (4, 2)) * p.perspective * max(pw, ph)
+    """Project the paper's corners through a tilted pinhole camera (TL, TR, BR, BL).
+
+    The paper (w x h, in sketch pixels) lies in the plane Z=0 centred on the
+    origin; the camera looks at it from distance ``dist`` with focal length
+    ``f`` and principal point at the photo centre.
+    """
+    f = p.focal_frac * max(out_w, out_h)
+    R = _rotation(p.tilt_x_deg, p.tilt_y_deg, p.rotation_deg)
+    corners3d = np.array([[-w / 2, -h / 2, 0], [w / 2, -h / 2, 0], [w / 2, h / 2, 0], [-w / 2, h / 2, 0]], float)
+    shift = rng.uniform(-1, 1, 2)
+    for _ in range(60):
+        # Distance at which the untilted paper would fill ``fill`` of the frame.
+        dist = f * max(w / out_w, h / out_h) / p.fill
+        offset = np.array([shift[0] * (1 - p.fill) * 0.4 * out_w, shift[1] * (1 - p.fill) * 0.4 * out_h]) * dist / f
+        cam = corners3d @ R.T + [offset[0], offset[1], dist]
+        if (cam[:, 2] <= 0.1 * dist).any():
+            p.fill *= 0.95
+            continue
+        corners = np.column_stack([f * cam[:, 0] / cam[:, 2] + out_w / 2, f * cam[:, 1] / cam[:, 2] + out_h / 2])
         margin = 0.01 * min(out_w, out_h)
         if (corners.min(axis=0) >= margin).all() and (corners.max(axis=0) <= [out_w - margin, out_h - margin]).all():
             return corners.astype(np.float32)
-        p.fill *= 0.95  # too big for the frame after rotation; shrink and retry
+        p.fill *= 0.95  # too big for the frame after tilting; move the camera back
     raise RuntimeError("could not fit the paper in the frame")
 
 

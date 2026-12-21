@@ -35,6 +35,14 @@ Turn them into hand-drawn sketches and simulated phone photos (labels stay align
 python -m sketch2cad.augment --src data/synthetic/clean --out data/synthetic/sketch --variants 2
 ```
 
+Score the preprocessing stage (paper detection, flattening, ink extraction) against ground truth:
+
+```powershell
+python -m sketch2cad.bench_preprocess --n 200
+```
+
+The current baseline is in [docs/preprocess_baseline.txt](docs/preprocess_baseline.txt).
+
 The ground-truth format is described in [docs/ground_truth_format.md](docs/ground_truth_format.md).
 
 `requirements.txt` installs the CPU build of PyTorch. For an NVIDIA GPU, install the CUDA build from [pytorch.org](https://pytorch.org/get-started/locally/) first.
