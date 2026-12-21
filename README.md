@@ -102,7 +102,7 @@ Sketch2CAD will investigate publicly available engineering and CAD datasets, inc
 
 - [SketchGraphs](https://github.com/PrincetonLIPS/SketchGraphs)
 - [DraftForge](https://huggingface.co/datasets/dattasid/draftforge-cad-engineering-drawings)
-- SketchEPM
+- [SketchEPM](https://di-huang.github.io/THU-CAD-Freehand-Sketch-Dataset/index.html)
 - Publicly available sheet-metal engineering drawings
 
 Dataset suitability, licensing, and domain coverage are tracked in [docs/data_sources.md](docs/data_sources.md).
