@@ -29,6 +29,12 @@ Generate synthetic flat patterns (PNG + DXF + ground-truth JSON per sample):
 python -m sketch2cad.synthetic --n 100 --out data/synthetic/clean --seed 0
 ```
 
+Turn them into hand-drawn sketches and simulated phone photos (labels stay aligned):
+
+```powershell
+python -m sketch2cad.augment --src data/synthetic/clean --out data/synthetic/sketch --variants 2
+```
+
 The ground-truth format is described in [docs/ground_truth_format.md](docs/ground_truth_format.md).
 
 `requirements.txt` installs the CPU build of PyTorch. For an NVIDIA GPU, install the CUDA build from [pytorch.org](https://pytorch.org/get-started/locally/) first.

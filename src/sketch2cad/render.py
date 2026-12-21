@@ -59,6 +59,14 @@ def _bbox(pattern: FlatPattern) -> tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def make_render_info(pattern: FlatPattern, px_per_mm: float = 4.0, margin_mm: float = 10.0) -> RenderInfo:
+    """Canvas that fits the pattern plus a blank margin on every side."""
+    min_x, min_y, max_x, max_y = _bbox(pattern)
+    width_px = int(math.ceil((max_x - min_x + 2 * margin_mm) * px_per_mm))
+    height_px = int(math.ceil((max_y - min_y + 2 * margin_mm) * px_per_mm))
+    return RenderInfo(px_per_mm, margin_mm, min_x, max_y, width_px, height_px)
+
+
 def _fixed(uv: tuple[float, float]) -> tuple[int, int]:
     return round(uv[0] * _SCALE), round(uv[1] * _SCALE)
 
@@ -108,10 +116,8 @@ def render(
 
     Cut geometry is drawn solid; bend lines are drawn dashed, as on a real drawing.
     """
-    min_x, min_y, max_x, max_y = _bbox(pattern)
-    width_px = int(math.ceil((max_x - min_x + 2 * margin_mm) * px_per_mm))
-    height_px = int(math.ceil((max_y - min_y + 2 * margin_mm) * px_per_mm))
-    info = RenderInfo(px_per_mm, margin_mm, min_x, max_y, width_px, height_px)
+    info = make_render_info(pattern, px_per_mm, margin_mm)
+    width_px, height_px = info.width_px, info.height_px
 
     img = np.full((height_px, width_px), 255, dtype=np.uint8)
     ink = 0
