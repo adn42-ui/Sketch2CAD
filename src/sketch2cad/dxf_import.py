@@ -27,7 +27,10 @@ Method
    dropped, and each connected group is walked. A group is a loop only if every
    node touches exactly two piece ends; otherwise the group is reported in a
    warning and skipped. Line endpoints are snapped to their node so loops close
-   exactly (arcs keep their own endpoints, so gaps up to ``tol`` remain there).
+   exactly. A node that has an arc end takes that end as its position, so lines
+   snap exactly onto arcs; any other arc end at the node keeps its centre and
+   radius and has its end angle moved onto the node (exact for tangent arcs; a
+   warning is given if a residual above 1e-4 mm remains).
 5. **Roles.** Loops are normalised to counter-clockwise order. The largest-area
    loop is the boundary; the other loops inside it are cutouts. ``CIRCLE``
    entities are holes (those outside the boundary are dropped with a warning).
@@ -36,9 +39,11 @@ Method
    gives a BendLine whose direction comes from the layer. Angle and inner
    radius come from the nearest not-yet-used ``BEND_NOTES`` TEXT/MTEXT that
    parses like the exported "UP 90° R1.5" (variants such as "UP 90 R1.5",
-   "DN", "DOWN" and the "%%d" degree code are accepted). A missing note gives
-   90 degrees and radius = thickness, with a warning. Note radii are always read
-   as mm.
+   "DN", "DOWN" and the "%%d" degree code are accepted). A note only matches a
+   bend within max(15 mm, half the bend length) of the line (TEXT position is
+   its alignment point, MTEXT its insert point). A missing note gives
+   90 degrees and radius = thickness, with a warning. Note radii are in drawing
+   units, so they are scaled to mm like the geometry.
 7. **Thickness.** Taken from the ``SKETCH2CAD_THICKNESS`` header custom
    property written by dxf_export; the ``thickness`` argument (mm), if given,
    takes precedence. If neither exists a ValueError is raised.
@@ -68,6 +73,8 @@ from .dxf_export import BEND_LAYERS, CUT_LAYER, NOTES_LAYER, SCHEMA_VAR, THICKNE
 from .geometry import SCHEMA_VERSION, Arc, BendLine, FlatPattern, Hole, Line, Loop, Point
 
 _BEND_DIRECTIONS = {name.upper(): d for d, name in BEND_LAYERS.items()}
+#: A note matches a bend only within max(this, half the bend length) of the bend line.
+NOTE_MAX_DISTANCE_MM = 15.0
 _KNOWN_LAYERS = {CUT_LAYER.upper(), NOTES_LAYER.upper(), *_BEND_DIRECTIONS}
 
 
@@ -262,7 +269,46 @@ def _chain(pieces: list, tol: float, warn) -> list[Loop]:
         return len(nodes) - 1
 
     ends = [(node_of(s), node_of(e)) for s, e in map(_ends, clean)]
-    node_pt = [Point(sum(p.x for p in m) / len(m), sum(p.y for p in m) / len(m)) for m in nodes]
+    # Node position: an arc end if the node has one (lines snap exactly onto
+    # arcs), else the mean of its members.
+    node_pt: list[Point] = []
+    for n, m in enumerate(nodes):
+        arc_end = next(
+            (
+                (seg.start, seg.end)[k]
+                for i, seg in enumerate(clean)
+                if isinstance(seg, Arc)
+                for k in (0, 1)
+                if ends[i][k] == n
+            ),
+            None,
+        )
+        node_pt.append(arc_end or Point(sum(p.x for p in m) / len(m), sum(p.y for p in m) / len(m)))
+    # Arc ends that differ from their node: keep centre and radius, move the
+    # end angle onto the node (exact for tangent arcs; otherwise a small radial
+    # residual remains and is reported when above 1e-4 mm).
+    for i, seg in enumerate(clean):
+        if not isinstance(seg, Arc):
+            continue
+        a0, a1 = seg.start_angle, seg.end_angle
+        for k in (0, 1):
+            q = node_pt[ends[i][k]]
+            if q.distance_to((seg.start, seg.end)[k]) > 1e-9:
+                ang = math.degrees(math.atan2(q.y - seg.center.y, q.x - seg.center.x)) % 360
+                if k == 0:
+                    a0 = ang
+                else:
+                    a1 = ang
+        if (a0, a1) != (seg.start_angle, seg.end_angle):
+            new_arc = Arc(seg.center, seg.radius, a0, a1)
+            for k in (0, 1):
+                resid = node_pt[ends[i][k]].distance_to((new_arc.start, new_arc.end)[k])
+                if resid > 1e-4:
+                    warn(
+                        f"{_describe(new_arc)}: end is {resid:.4f} mm off the joint it should meet "
+                        "(arc radii do not agree); loop may not close exactly"
+                    )
+            clean[i] = new_arc
 
     # Connected components of pieces via shared nodes.
     parent = list(range(len(clean)))
@@ -466,7 +512,7 @@ def from_dxf(doc: Drawing, *, thickness: float | None = None, tol: float = 0.01)
                 warn_once(f"{t} on {layer} skipped: a bend must be a LINE")
         else:  # notes layer
             if t in ("TEXT", "MTEXT"):
-                ins = e.dxf.insert
+                ins = e.get_placement()[1] if t == "TEXT" else e.dxf.insert
                 notes.append(((ins.x * scale, ins.y * scale), _note_text(e)))
             else:
                 ignored[layer] += 1
@@ -512,9 +558,11 @@ def from_dxf(doc: Drawing, *, thickness: float | None = None, tol: float = 0.01)
 
     # Greedy global nearest assignment of notes to bends.
     pairs = sorted(
-        (_point_segment_distance(pos, a, b), bi, ni)
+        (d, bi, ni)
         for bi, (_, a, b) in enumerate(bend_lines)
         for ni, (pos, _) in enumerate(parsed_notes)
+        for d in [_point_segment_distance(pos, a, b)]
+        if d <= max(NOTE_MAX_DISTANCE_MM, 0.5 * math.hypot(b[0] - a[0], b[1] - a[1]))
     )
     assigned: dict[int, int] = {}
     used_notes: set[int] = set()
@@ -527,6 +575,7 @@ def from_dxf(doc: Drawing, *, thickness: float | None = None, tol: float = 0.01)
     for bi, (direction, a, b) in enumerate(bend_lines):
         if bi in assigned:
             note_dir, angle, radius = parsed_notes[assigned[bi]][1]
+            radius *= scale
             if note_dir is not None and note_dir != direction:
                 warn(
                     f"bend at ({a[0]:.2f},{a[1]:.2f}) is on layer {direction.upper()} but its note says "
@@ -548,7 +597,7 @@ def from_dxf(doc: Drawing, *, thickness: float | None = None, tol: float = 0.01)
         bends=bends,
         metadata={"source": "dxf_import"},
     )
-    for problem in pattern.validate(tol=max(1e-3, 2 * tol)):
+    for problem in pattern.validate():
         warn(f"validate: {problem}")
     return ImportResult(pattern, warnings)
 

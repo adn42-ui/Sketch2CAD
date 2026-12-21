@@ -392,3 +392,123 @@ def test_cli_writes_ground_truth_json(tmp_path, capsys):
     doc.saveas(tmp_path / "b.dxf")
     assert main([str(tmp_path / "b.dxf")]) == 1
     assert main([str(tmp_path / "b.dxf"), "--thickness", "1.5"]) == 0
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: exact joins, note distance cap, inch radii, text alignment
+# --------------------------------------------------------------------------- #
+
+
+def _assert_default_tol_ok(pattern):
+    pattern.boundary.ordered_points()  # default tol 1e-3
+    for c in pattern.cutouts:
+        c.ordered_points()
+    assert pattern.validate() == []
+
+
+def test_line_to_arc_gap_is_snapped_exactly():
+    doc = new_doc()
+    msp = doc.modelspace()
+    r = 8
+    # Rounded rect from separate pieces; every line start is 0.008 mm off its arc end.
+    g = 0.008
+    msp.add_line((r + g, 0), (100 - r, 0), dxfattribs={"layer": "CUT"})
+    msp.add_arc((100 - r, r), r, 270, 360, dxfattribs={"layer": "CUT"})
+    msp.add_line((100, r + g), (100, 60 - r), dxfattribs={"layer": "CUT"})
+    msp.add_arc((100 - r, 60 - r), r, 0, 90, dxfattribs={"layer": "CUT"})
+    msp.add_line((100 - r, 60 + g), (r, 60), dxfattribs={"layer": "CUT"})
+    msp.add_arc((r, 60 - r), r, 90, 180, dxfattribs={"layer": "CUT"})
+    msp.add_line((0, 60 - r), (0, r), dxfattribs={"layer": "CUT"})
+    msp.add_arc((r, r), r, 180, 270, dxfattribs={"layer": "CUT"})
+    res = from_dxf(doc, thickness=1.5)
+    assert [w for w in res.warnings if "unitless" not in w] == []
+    _assert_default_tol_ok(res.pattern)
+    pts = res.pattern.boundary.ordered_points(tol=1e-6)  # exact
+    assert len(pts) > 8
+
+
+def test_arc_to_arc_gap_between_tangent_arcs():
+    doc = new_doc()
+    msp = doc.modelspace()
+    # Stadium: two semicircle-ish arcs (r=10) joined to two lines; one arc end
+    # is moved 0.008 mm along the tangent so the two arcs of a split semicircle
+    # do not meet.
+    msp.add_line((0, 0), (50, 0), dxfattribs={"layer": "CUT"})
+    msp.add_arc((50, 10), 10, 270, 0, dxfattribs={"layer": "CUT"})  # ends (60,10)
+    # Second quarter starts 0.008 above (60,10): same circle, so it is tangent-continuous.
+    a_start = math.degrees(math.asin(0.008 / 10))
+    msp.add_arc((50, 10), 10, a_start, 90, dxfattribs={"layer": "CUT"})
+    msp.add_line((50, 20), (0, 20), dxfattribs={"layer": "CUT"})
+    msp.add_arc((0, 10), 10, 90, 270, dxfattribs={"layer": "CUT"})
+    res = from_dxf(doc, thickness=1.5)
+    assert [w for w in res.warnings if "unitless" not in w] == []
+    _assert_default_tol_ok(res.pattern)
+    res.pattern.boundary.ordered_points(tol=1e-6)
+
+
+def test_closed_lwpolyline_closing_vertex_off_by_5_microns():
+    doc = new_doc()
+    verts = rounded_rect_vertices(100, 60, 8)
+    verts.append((8 + 0.005, 0, 0))  # extra closing vertex, not quite on the first
+    doc.modelspace().add_lwpolyline(verts, format="xyb", close=True, dxfattribs={"layer": "CUT"})
+    res = from_dxf(doc, thickness=1.5)
+    assert [w for w in res.warnings if "unitless" not in w] == []
+    _assert_default_tol_ok(res.pattern)
+    res.pattern.boundary.ordered_points(tol=1e-6)
+
+
+def _bend_doc(note_pos, units=4, note="UP 45 R3", width=100, height=50):
+    doc = new_doc(units=units)
+    msp = doc.modelspace()
+    _rect_lines(msp, width, height)
+    msp.add_line((40, 0), (40, height), dxfattribs={"layer": "BEND_UP"})
+    return doc, msp
+
+
+def test_note_far_away_is_not_matched():
+    doc, msp = _bend_doc(None)
+    msp.add_text("UP 45 R3", dxfattribs={"layer": "BEND_NOTES", "insert": (900, 900)})
+    res = from_dxf(doc, thickness=1.5)
+    b = res.pattern.bends[0]
+    assert (b.angle, b.inner_radius) == (90.0, 1.5)
+    assert any("not matched" in w for w in res.warnings)
+
+
+def test_note_distance_cap_both_sides():
+    # Bend length 50 -> cap = max(15, 25) = 25 mm from the bend line (x = 40).
+    for x, matched in ((40 + 24, True), (40 + 26, False)):
+        doc, msp = _bend_doc(None)
+        msp.add_text("UP 45 R3", dxfattribs={"layer": "BEND_NOTES", "insert": (x, 25)})
+        b = from_dxf(doc, thickness=1.5).pattern.bends[0]
+        assert (b.angle == 45) is matched
+    # Short bend (length 20 -> cap 15 mm).
+    for x, matched in ((40 + 14, True), (40 + 16, False)):
+        doc, msp = _bend_doc(None, height=20)
+        msp.add_text("UP 45 R3", dxfattribs={"layer": "BEND_NOTES", "insert": (x, 10)})
+        b = from_dxf(doc, thickness=1.5).pattern.bends[0]
+        assert (b.angle == 45) is matched
+
+
+def test_note_radius_is_scaled_with_drawing_units():
+    doc = new_doc(units=1)  # inches
+    msp = doc.modelspace()
+    _rect_lines(msp, 4, 2)
+    msp.add_line((1.5, 0), (1.5, 2), dxfattribs={"layer": "BEND_UP"})
+    msp.add_text("UP 90 R0.0625", dxfattribs={"layer": "BEND_NOTES", "insert": (1.5, 1)})
+    res = from_dxf(doc, thickness=1.5)
+    assert res.pattern.bends[0].inner_radius == pytest.approx(1.5875)
+    assert res.pattern.bends[0].start.x == pytest.approx(38.1)
+
+
+def test_centred_text_note_uses_alignment_point():
+    doc, msp = _bend_doc(None)
+    msp.add_line((70, 0), (70, 50), dxfattribs={"layer": "BEND_DOWN"})
+    # Centred text: `insert` is stale (0,0) far from both bends, align_point carries the position.
+    t = msp.add_text("DN 30 R2", dxfattribs={"layer": "BEND_NOTES", "height": 2.5})
+    t.set_placement((72, 25), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    t.dxf.insert = (0, 0)
+    t2 = msp.add_text("UP 60 R1", dxfattribs={"layer": "BEND_NOTES", "height": 2.5})
+    t2.set_placement((38, 25), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+    t2.dxf.insert = (0, 0)
+    by_dir = {b.direction: b for b in from_dxf(doc, thickness=1.5).pattern.bends}
+    assert by_dir["down"].angle == 30 and by_dir["up"].angle == 60
