@@ -15,7 +15,7 @@ The initial implementation focuses on sheet-metal flat patterns, with a modular 
 Requires Python 3.11+ (developed on 3.13) and Git.
 
 ```powershell
-git clone https://github.com/<your-username>/Sketch2CAD.git
+git clone https://github.com/adn42-ui/Sketch2CAD.git
 cd Sketch2CAD
 py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1
