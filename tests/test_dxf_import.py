@@ -123,7 +123,7 @@ def test_l_shape_with_fillets_round_trips(tmp_path):
         thickness=2.0,
         holes=[Hole(Point(10, 10), 4.0)],
         cutouts=[rectangle(6, 3, Point(40, 7))],
-        bends=[BendLine(Point(40, 0), Point(40, 20), "down", 90, 2.0)],
+        bends=[BendLine(Point(30, 0), Point(30, 20), "down", 90, 2.0)],  # clear of the cutout
     )
     assert p.validate() == []
     save_dxf(p, tmp_path / "l.dxf")
