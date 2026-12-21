@@ -11,6 +11,11 @@ Match rules (each ground-truth feature matches at most one detection):
 * bend line: direction within 3 deg, midpoint within 2 mm of the line,
              and covering at least 60 % of it
 * cut line:  same rule as bend lines
+* arc:       centre within max(1.5 mm, 0.3 r), radius within 20 %, and the
+             detected sweep covers at least 60 % of the ground-truth sweep.
+             Arcs are a scored kind only when the ground truth contains arcs;
+             otherwise the number of predicted arcs is reported as false
+             positives.
 
 Command line::
 
@@ -27,7 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .camera import photograph
-from .detect import Circle, Detections, Segment, Slot, detect
+from .detect import ArcSegment, Circle, Detections, Segment, Slot, detect
 from .geometry import Arc, FlatPattern
 from .preprocess import PaperNotFound, preprocess
 from .render import RenderInfo, make_render_info
@@ -55,6 +60,11 @@ class PageFrame:
 def ground_truth_in_page(pattern: FlatPattern, frame: PageFrame) -> Detections:
     gt = Detections()
     for seg in pattern.boundary.segments:
+        if isinstance(seg, Arc):
+            # geometry angles are CCW with y up; the page has y down, so they negate.
+            gt.arcs.append(ArcSegment(frame.px(seg.center.x, seg.center.y), seg.radius * frame.px_per_mm,
+                                      (-seg.end_angle) % 360.0, (-seg.start_angle) % 360.0))
+            continue
         gt.cut_lines.append(Segment(frame.px(seg.start.x, seg.start.y), frame.px(seg.end.x, seg.end.y)))
     for b in pattern.bends:
         gt.bend_lines.append(Segment(frame.px(b.start.x, b.start.y), frame.px(b.end.x, b.end.y)))
@@ -111,6 +121,23 @@ def _slot_match(pred: Slot, gt: Slot, ppm: float) -> float | None:
     return dc
 
 
+def _arc_match(pred: ArcSegment, gt: ArcSegment, ppm: float) -> float | None:
+    dc = math.dist(pred.center, gt.center) / ppm
+    r = gt.radius / ppm
+    if dc > max(1.5, 0.3 * r) or abs(pred.radius - gt.radius) > 0.2 * gt.radius:
+        return None
+    # overlap of the two angular intervals, in degrees
+    a0, g0 = pred.start_deg, (gt.start_deg - pred.start_deg) % 360.0
+    overlap = 0.0
+    for shift in (-360.0, 0.0, 360.0):
+        lo = max(0.0, g0 + shift)
+        hi = min(pred.sweep_deg, g0 + shift + gt.sweep_deg)
+        overlap += max(0.0, hi - lo)
+    if overlap < 0.6 * gt.sweep_deg:
+        return None
+    return dc
+
+
 def _match(preds, gts, fn, ppm) -> tuple[int, list[float]]:
     """Greedy one-to-one matching by error. Returns (matches, errors)."""
     pairs = []
@@ -156,6 +183,8 @@ def score_sample(seed: int, i: int) -> dict:
         preds, gts = getattr(det, attr), getattr(gt, attr)
         m, errs = _match(preds, gts, fn, frame.px_per_mm)
         row[kind] = {"tp": m, "pred": len(preds), "gt": len(gts), "errs": errs}
+    m, errs = _match(det.arcs, gt.arcs, _arc_match, frame.px_per_mm)
+    row["arc"] = {"tp": m, "pred": len(det.arcs), "gt": len(gt.arcs), "errs": errs}
     return row
 
 
@@ -182,6 +211,19 @@ def summarise(rows: list[dict]) -> str:
     lines.append("all features by ink:")
     for ink, (tp, pred, gt) in sorted(by_ink.items()):
         lines.append(f"  {ink:<8} precision {tp / max(pred, 1):.3f}  recall {tp / max(gt, 1):.3f}")
+    arc_gt = sum(r["arc"]["gt"] for r in ok)
+    arc_pred = sum(r["arc"]["pred"] for r in ok)
+    if arc_gt:
+        tp = sum(r["arc"]["tp"] for r in ok)
+        errs = [e for r in ok for e in r["arc"]["errs"]]
+        p = tp / arc_pred if arc_pred else float("nan")
+        rc = tp / arc_gt
+        f1 = 2 * p * rc / (p + rc) if arc_pred and (p + rc) else float("nan")
+        lines.append(f"{'arc':<10} {arc_gt:>5} {arc_pred:>5} {p:>10.3f} {rc:>8.3f} {f1:>6.3f} "
+                     f"{(np.mean(errs) if errs else float('nan')):>12.3f}")
+    else:
+        lines.append(f"arcs: no ground-truth arcs; predicted {arc_pred} "
+                     f"({arc_pred / max(len(ok), 1):.3f} false positives per drawing)")
     return "\n".join(lines)
 
 

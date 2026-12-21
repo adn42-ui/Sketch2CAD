@@ -7,6 +7,8 @@ Output: ``Detections`` in page pixels:
 * ``slots``      obround slots (centre, length, width, angle)
 * ``bend_lines`` dashed lines (two endpoints)
 * ``cut_lines``  solid straight lines (two endpoints)
+* ``arcs``       circular arcs: curved edges and corner fillets
+                 (``ArcSegment``, angle convention documented in ``primitives``)
 
 The page scale in mm is not known at this stage, so every threshold is
 relative to two measured quantities: the stroke width and the size of the
@@ -33,17 +35,20 @@ import numpy as np
 
 from .ink.classical import classify_ink
 from .primitives import (  # noqa: F401  (re-exported for compatibility)
+    ArcSegment,
     Circle,
     Segment,
     Slot,
     estimate_stroke_width,
     extend_to_cut_lines,
     fit_circle,
+    find_arcs,
     fit_line,
     merge_collinear,
     near_segments,
     ransac_segments,
     skeleton_points,
+    snap_lines_to_arcs,
 )
 
 
@@ -53,6 +58,7 @@ class Detections:
     bend_lines: list[Segment] = field(default_factory=list)
     holes: list[Circle] = field(default_factory=list)
     slots: list[Slot] = field(default_factory=list)
+    arcs: list[ArcSegment] = field(default_factory=list)
     stroke_width: float = 0.0
     drawing_size: float = 0.0
 
@@ -84,15 +90,21 @@ def detect(mask: np.ndarray, seed: int = 0) -> Detections:
             stretched.append(Segment(tuple(np.array(b.p0) - d * ext), tuple(np.array(b.p1) + d * ext)))
         pts = pts[~near_segments(pts, stretched, 1.5 * w + 0.005 * size)]
     if len(pts):
+        # Arcs first, so straight-line RANSAC cannot swallow a corner fillet.
+        # (Own rng: the line RANSAC sequence is unchanged on arc-free drawings.)
+        out.arcs, pts = find_arcs(pts, w, size, np.random.default_rng([seed, 1]))
+    if len(pts):
         segs = ransac_segments(pts, w, size, np.random.default_rng(seed))
         out.cut_lines = merge_collinear(segs, w, size)
+    if out.arcs:
+        out.cut_lines, out.arcs = snap_lines_to_arcs(out.cut_lines, out.arcs, w)
     # Bend lines run edge to edge: stretch each to the outline it crosses.
     out.bend_lines = [extend_to_cut_lines(b, out.cut_lines, 0.6 * size) for b in out.bend_lines]
     return out
 
 
 def draw_detections(page: np.ndarray, det: Detections) -> np.ndarray:
-    """Overlay: cut lines red, bend lines green, holes blue, slots magenta."""
+    """Overlay: cut lines red, bend lines green, holes blue, slots magenta, arcs orange."""
     vis = page.copy() if page.ndim == 3 else cv2.cvtColor(page, cv2.COLOR_GRAY2BGR)
     t = max(2, int(round(det.stroke_width)))
 
@@ -108,4 +120,7 @@ def draw_detections(page: np.ndarray, det: Detections) -> np.ndarray:
     for s in det.slots:
         box = cv2.boxPoints(((s.center[0], s.center[1]), (s.length, s.width), s.angle_deg))
         cv2.polylines(vis, [box.astype(np.int32)], True, (200, 0, 200), t, cv2.LINE_AA)
+    for a in det.arcs:
+        cv2.ellipse(vis, P(a.center), (int(round(a.radius)),) * 2, 0, a.start_deg,
+                    a.start_deg + a.sweep_deg, (0, 140, 255), t, cv2.LINE_AA)
     return vis

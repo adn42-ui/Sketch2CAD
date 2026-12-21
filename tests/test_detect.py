@@ -70,3 +70,55 @@ def test_detection_on_synthetic_photos(i):
     total_pred = sum(row[k]["pred"] for k in ("hole", "slot", "bend_line", "cut_line"))
     assert total_tp / total_gt > 0.7
     assert total_tp / max(total_pred, 1) > 0.7
+
+
+def _rounded_rect(r, x0=100, y0=100, x1=900, y1=700, t=4):
+    m = _blank()
+    cv2.line(m, (x0 + r, y0), (x1 - r, y0), 255, t)
+    cv2.line(m, (x0 + r, y1), (x1 - r, y1), 255, t)
+    cv2.line(m, (x0, y0 + r), (x0, y1 - r), 255, t)
+    cv2.line(m, (x1, y0 + r), (x1, y1 - r), 255, t)
+    cv2.ellipse(m, (x0 + r, y0 + r), (r, r), 0, 180, 270, 255, t)
+    cv2.ellipse(m, (x1 - r, y0 + r), (r, r), 0, 270, 360, 255, t)
+    cv2.ellipse(m, (x1 - r, y1 - r), (r, r), 0, 0, 90, 255, t)
+    cv2.ellipse(m, (x0 + r, y1 - r), (r, r), 0, 90, 180, 255, t)
+    return m
+
+
+@pytest.mark.parametrize("r", [40, 60])
+def test_rectangle_with_filleted_corners(r):
+    det = detect(_rounded_rect(r))
+    assert len(det.cut_lines) == 4
+    assert len(det.arcs) == 4
+    for a in det.arcs:
+        assert a.radius == pytest.approx(r, rel=0.15)
+        assert a.sweep_deg == pytest.approx(90, abs=12)
+    centres = sorted((round(a.center[0] / 100), round(a.center[1] / 100)) for a in det.arcs)
+    assert centres == sorted([(round((100 + r) / 100), round((100 + r) / 100)), (round((900 - r) / 100), round((100 + r) / 100)),
+                              (round((100 + r) / 100), round((700 - r) / 100)), (round((900 - r) / 100), round((700 - r) / 100))])
+    # the cut lines end near the arcs' tangent points, they do not swallow the fillets
+    tangent_pts = [p for a in det.arcs for p in (a.p0, a.p1)]
+    for ln in det.cut_lines:
+        for end in (ln.p0, ln.p1):
+            assert min(math.dist(end, t) for t in tangent_pts) < 0.25 * r
+
+
+def test_plate_with_one_large_arc_edge():
+    m = _blank()
+    cv2.line(m, (100, 700), (900, 700), 255, 4)
+    cv2.line(m, (100, 700), (100, 400), 255, 4)
+    cv2.line(m, (900, 700), (900, 400), 255, 4)
+    cv2.ellipse(m, (500, 1150), (850, 850), 0, 242, 298, 255, 4)  # bulges up, sagitta 100
+    det = detect(m)
+    assert len(det.arcs) == 1
+    a = det.arcs[0]
+    assert a.radius == pytest.approx(850, rel=0.1)
+    assert a.center[0] == pytest.approx(500, abs=30)
+    assert a.sweep_deg == pytest.approx(56, abs=8)
+    assert len(det.cut_lines) == 3
+
+
+def test_straight_outline_has_no_arcs():
+    m = _blank()
+    cv2.rectangle(m, (100, 100), (900, 700), 255, 4)
+    assert detect(m).arcs == []
