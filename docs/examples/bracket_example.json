@@ -1,0 +1,149 @@
+{
+  "schema_version": "0.1",
+  "units": "mm",
+  "thickness": 1.5,
+  "material": "AL 5052-H32",
+  "boundary": {
+    "segments": [
+      {
+        "type": "line",
+        "start": [
+          0,
+          0
+        ],
+        "end": [
+          120,
+          0
+        ]
+      },
+      {
+        "type": "line",
+        "start": [
+          120,
+          0
+        ],
+        "end": [
+          120,
+          70
+        ]
+      },
+      {
+        "type": "arc",
+        "center": [
+          110,
+          70
+        ],
+        "radius": 10,
+        "start_angle": 0,
+        "end_angle": 90
+      },
+      {
+        "type": "line",
+        "start": [
+          110,
+          80
+        ],
+        "end": [
+          0,
+          80
+        ]
+      },
+      {
+        "type": "line",
+        "start": [
+          0,
+          80
+        ],
+        "end": [
+          0,
+          0
+        ]
+      }
+    ]
+  },
+  "holes": [
+    {
+      "center": [
+        20,
+        50
+      ],
+      "diameter": 6.0
+    },
+    {
+      "center": [
+        100,
+        50
+      ],
+      "diameter": 6.0
+    }
+  ],
+  "cutouts": [
+    {
+      "segments": [
+        {
+          "type": "line",
+          "start": [
+            45,
+            45
+          ],
+          "end": [
+            75,
+            45
+          ]
+        },
+        {
+          "type": "line",
+          "start": [
+            75,
+            45
+          ],
+          "end": [
+            75,
+            55
+          ]
+        },
+        {
+          "type": "line",
+          "start": [
+            75,
+            55
+          ],
+          "end": [
+            45,
+            55
+          ]
+        },
+        {
+          "type": "line",
+          "start": [
+            45,
+            55
+          ],
+          "end": [
+            45,
+            45
+          ]
+        }
+      ]
+    }
+  ],
+  "bends": [
+    {
+      "start": [
+        0,
+        25
+      ],
+      "end": [
+        120,
+        25
+      ],
+      "direction": "up",
+      "angle": 90.0,
+      "inner_radius": 1.5
+    }
+  ],
+  "metadata": {
+    "source": "hand-written example",
+    "description": "bracket with one 90 degree flange"
+  }
+}
