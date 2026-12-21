@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environment
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data: large downloads and generated datasets stay out of git
+data/raw/*
+data/synthetic/*
+data/processed/*
+!data/**/.gitkeep
+
+# Trained models
+models/*
+!models/.gitkeep
+
+# Generated CAD files
+outputs/*
+!outputs/.gitkeep
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
