@@ -43,6 +43,20 @@ python -m sketch2cad.bench_preprocess --n 200
 
 The current baseline is in [docs/preprocess_baseline.txt](docs/preprocess_baseline.txt).
 
+Score feature detection (cut lines, bend lines, holes, slots) end to end from photos:
+
+```powershell
+python -m sketch2cad.bench_detect --n 200
+```
+
+Baseline: [docs/detect_baseline.txt](docs/detect_baseline.txt).
+
+Try it on your own photo of a sketch:
+
+```powershell
+python -m sketch2cad.demo path\to\photo.jpg
+```
+
 The ground-truth format is described in [docs/ground_truth_format.md](docs/ground_truth_format.md).
 
 `requirements.txt` installs the CPU build of PyTorch. For an NVIDIA GPU, install the CUDA build from [pytorch.org](https://pytorch.org/get-started/locally/) first.

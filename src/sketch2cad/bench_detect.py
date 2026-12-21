@@ -1,0 +1,197 @@
+"""Score feature detection against ground truth on synthetic photos.
+
+Runs the full front end (photo -> preprocess -> detect) and matches each
+detection to a ground-truth feature of the same kind. Errors are in mm on the
+drawing.
+
+Match rules (each ground-truth feature matches at most one detection):
+
+* hole:      centre within max(1 mm, 0.4 r) and radius within max(0.5 mm, 0.25 r)
+* slot:      centre within 2 mm, length and width within 25 %, axis within 10 deg
+* bend line: direction within 3 deg, midpoint within 2 mm of the line,
+             and covering at least 60 % of it
+* cut line:  same rule as bend lines
+
+Command line::
+
+    python -m sketch2cad.bench_detect --n 100
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+
+import numpy as np
+
+from .camera import photograph
+from .detect import Circle, Detections, Segment, Slot, detect
+from .geometry import Arc, FlatPattern
+from .preprocess import PaperNotFound, preprocess
+from .render import RenderInfo, make_render_info
+from .sketchify import sketchify
+from .synthetic import generate_pattern
+
+
+@dataclass
+class PageFrame:
+    """Ideal mapping from drawing mm to rectified-page px for one sample."""
+
+    info: RenderInfo
+    sx: float
+    sy: float
+
+    @property
+    def px_per_mm(self) -> float:
+        return self.info.px_per_mm * (self.sx + self.sy) / 2
+
+    def px(self, x_mm: float, y_mm: float) -> tuple[float, float]:
+        u, v = self.info.to_px(type("P", (), {"x": x_mm, "y": y_mm})())
+        return u * self.sx, v * self.sy
+
+
+def ground_truth_in_page(pattern: FlatPattern, frame: PageFrame) -> Detections:
+    gt = Detections()
+    for seg in pattern.boundary.segments:
+        gt.cut_lines.append(Segment(frame.px(seg.start.x, seg.start.y), frame.px(seg.end.x, seg.end.y)))
+    for b in pattern.bends:
+        gt.bend_lines.append(Segment(frame.px(b.start.x, b.start.y), frame.px(b.end.x, b.end.y)))
+    for h in pattern.holes:
+        gt.holes.append(Circle(frame.px(h.center.x, h.center.y), h.radius * frame.px_per_mm))
+    for loop in pattern.cutouts:
+        arcs = [s for s in loop.segments if isinstance(s, Arc)]
+        if len(arcs) == 2:
+            c0, c1 = frame.px(arcs[0].center.x, arcs[0].center.y), frame.px(arcs[1].center.x, arcs[1].center.y)
+            r = arcs[0].radius * frame.px_per_mm
+            angle = math.degrees(math.atan2(c1[1] - c0[1], c1[0] - c0[0])) % 180
+            gt.slots.append(Slot(((c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2), math.dist(c0, c1) + 2 * r, 2 * r, angle))
+    return gt
+
+
+def _angle_diff(a: float, b: float) -> float:
+    d = abs(a - b) % 180
+    return min(d, 180 - d)
+
+
+def _segment_match(pred: Segment, gt: Segment, ppm: float) -> float | None:
+    """Return midpoint offset (mm) if pred matches gt, else None."""
+    if _angle_diff(pred.angle_deg, gt.angle_deg) > 3:
+        return None
+    g0, g1 = np.array(gt.p0), np.array(gt.p1)
+    d = (g1 - g0) / max(np.linalg.norm(g1 - g0), 1e-9)
+    nrm = np.array([-d[1], d[0]])
+    mid = (np.array(pred.p0) + np.array(pred.p1)) / 2
+    offset = abs(float((mid - g0) @ nrm)) / ppm
+    if offset > 2.0:
+        return None
+    t0, t1 = sorted([float((np.array(pred.p0) - g0) @ d), float((np.array(pred.p1) - g0) @ d)])
+    glen = float(np.linalg.norm(g1 - g0))
+    overlap = max(0.0, min(t1, glen) - max(t0, 0.0))
+    if overlap < 0.6 * glen:
+        return None
+    return offset
+
+
+def _hole_match(pred: Circle, gt: Circle, ppm: float) -> float | None:
+    dc = math.dist(pred.center, gt.center) / ppm
+    r = gt.radius / ppm
+    if dc > max(1.0, 0.4 * r) or abs(pred.radius - gt.radius) / ppm > max(0.5, 0.25 * r):
+        return None
+    return dc
+
+
+def _slot_match(pred: Slot, gt: Slot, ppm: float) -> float | None:
+    dc = math.dist(pred.center, gt.center) / ppm
+    if dc > 2.0 or _angle_diff(pred.angle_deg, gt.angle_deg) > 10:
+        return None
+    if abs(pred.length - gt.length) > 0.25 * gt.length or abs(pred.width - gt.width) > 0.25 * gt.width:
+        return None
+    return dc
+
+
+def _match(preds, gts, fn, ppm) -> tuple[int, list[float]]:
+    """Greedy one-to-one matching by error. Returns (matches, errors)."""
+    pairs = []
+    for i, p in enumerate(preds):
+        for j, g in enumerate(gts):
+            e = fn(p, g, ppm)
+            if e is not None:
+                pairs.append((e, i, j))
+    pairs.sort()
+    used_p, used_g, errs = set(), set(), []
+    for e, i, j in pairs:
+        if i not in used_p and j not in used_g:
+            used_p.add(i)
+            used_g.add(j)
+            errs.append(e)
+    return len(errs), errs
+
+
+KINDS = {
+    "hole": ("holes", _hole_match),
+    "slot": ("slots", _slot_match),
+    "bend_line": ("bend_lines", _segment_match),
+    "cut_line": ("cut_lines", _segment_match),
+}
+
+
+def score_sample(seed: int, i: int) -> dict:
+    rng = np.random.default_rng([seed, i])
+    pattern = generate_pattern(rng)
+    info = make_render_info(pattern, 4.0, margin_mm=float(rng.uniform(15, 40)))
+    sketch, style = sketchify(pattern, info, rng)
+    photo, _, _ = photograph(sketch, rng)
+    row = {"ink": style.ink, "ok": False}
+    try:
+        result = preprocess(photo)
+    except PaperNotFound:
+        return row
+    row["ok"] = True
+    frame = PageFrame(info, result.page.shape[1] / sketch.shape[1], result.page.shape[0] / sketch.shape[0])
+    det = detect(result.mask)
+    gt = ground_truth_in_page(pattern, frame)
+    for kind, (attr, fn) in KINDS.items():
+        preds, gts = getattr(det, attr), getattr(gt, attr)
+        m, errs = _match(preds, gts, fn, frame.px_per_mm)
+        row[kind] = {"tp": m, "pred": len(preds), "gt": len(gts), "errs": errs}
+    return row
+
+
+def summarise(rows: list[dict]) -> str:
+    ok = [r for r in rows if r["ok"]]
+    lines = [f"samples: {len(rows)}   preprocessed: {len(ok)}"]
+    lines.append(f"{'feature':<10} {'gt':>5} {'pred':>5} {'precision':>10} {'recall':>8} {'F1':>6} {'mean err mm':>12}")
+    for kind in KINDS:
+        tp = sum(r[kind]["tp"] for r in ok)
+        pred = sum(r[kind]["pred"] for r in ok)
+        gt = sum(r[kind]["gt"] for r in ok)
+        errs = [e for r in ok for e in r[kind]["errs"]]
+        p = tp / pred if pred else float("nan")
+        rc = tp / gt if gt else float("nan")
+        f1 = 2 * p * rc / (p + rc) if pred and gt and (p + rc) else float("nan")
+        lines.append(f"{kind:<10} {gt:>5} {pred:>5} {p:>10.3f} {rc:>8.3f} {f1:>6.3f} "
+                     f"{(np.mean(errs) if errs else float('nan')):>12.3f}")
+    by_ink = defaultdict(lambda: [0, 0, 0])
+    for r in ok:
+        for kind in KINDS:
+            by_ink[r["ink"]][0] += r[kind]["tp"]
+            by_ink[r["ink"]][1] += r[kind]["pred"]
+            by_ink[r["ink"]][2] += r[kind]["gt"]
+    lines.append("all features by ink:")
+    for ink, (tp, pred, gt) in sorted(by_ink.items()):
+        lines.append(f"  {ink:<8} precision {tp / max(pred, 1):.3f}  recall {tp / max(gt, 1):.3f}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Benchmark feature detection on synthetic photos.")
+    parser.add_argument("--n", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=1000)
+    args = parser.parse_args(argv)
+    print(summarise([score_sample(args.seed, i) for i in range(args.n)]))
+
+
+if __name__ == "__main__":
+    main()
