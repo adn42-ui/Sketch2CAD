@@ -51,7 +51,15 @@ python -m sketch2cad.bench_detect --n 200
 
 Baseline: [docs/detect_baseline.txt](docs/detect_baseline.txt).
 
-Try it on your own photo of a sketch:
+Convert a photo of a sketch to DXF (give the part's real overall width and height in mm):
+
+```powershell
+python -m sketch2cad.convert path\to\photo.jpg --width-mm 200 --height-mm 150
+```
+
+End-to-end accuracy on simulated photos: `python -m sketch2cad.bench_reconstruct --n 150 --both`, baseline in [docs/reconstruct_baseline.txt](docs/reconstruct_baseline.txt).
+
+See each preprocessing and detection step on your own photo:
 
 ```powershell
 python -m sketch2cad.demo path\to\photo.jpg

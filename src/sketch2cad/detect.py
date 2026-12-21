@@ -322,10 +322,11 @@ def _near_segments(pts: np.ndarray, segments: list[Segment], tol: float) -> np.n
     return near
 
 
-def merge_collinear(segments: list[Segment], w: float, size: float, gap_frac: float = 0.08) -> list[Segment]:
+def merge_collinear(segments: list[Segment], w: float, size: float, gap_frac: float = 0.08,
+                    offset_frac: float = 0.012, angle_tol: float = 5.0) -> list[Segment]:
     """Join pieces of the same straight edge (split by pen skips or overshoots)."""
     segs = list(segments)
-    offset_tol = max(2.5 * w, 0.012 * size)  # hand-drawn edges bow
+    offset_tol = max(2.5 * w, offset_frac * size)  # hand-drawn edges bow
     gap_tol = gap_frac * size
     merged = True
     while merged:
@@ -334,7 +335,7 @@ def merge_collinear(segments: list[Segment], w: float, size: float, gap_frac: fl
             for j in range(i + 1, len(segs)):
                 a, b = segs[i], segs[j]
                 d_ang = abs(a.angle_deg - b.angle_deg) % 180
-                if min(d_ang, 180 - d_ang) > 5:
+                if min(d_ang, 180 - d_ang) > angle_tol:
                     continue
                 base = a if a.length >= b.length else b
                 other = b if base is a else a

@@ -1,0 +1,32 @@
+# python -m sketch2cad.bench_reconstruct --n 150 --seed 8000 [--both]  (unseen seed)
+=== WIDTH ONLY
+drawings: 150   reconstructed: 148
+outline height error   mean 0.57 mm   median 0.50   p90 1.50   bias +0.57
+hole centre error      mean 0.46 mm   median 0.50   p90 1.12   bias +0.46
+hole diameter error    mean 0.10 mm   median 0.00   p90 0.50   bias -0.07
+hole diameter exact    80.1%
+slot centre error      mean 0.50 mm   median 0.50   p90 1.41   bias +0.50
+slot length error      mean 0.32 mm   median 0.00   p90 0.50   bias -0.16
+slot width error       mean 0.34 mm   median 0.50   p90 0.50   bias +0.34
+bend position error    mean 0.33 mm   median 0.00   p90 1.00   bias +0.33
+holes                  true 425  found 408  matched 407
+slots                  true 166  found 162  matched 161
+bends                  true 177  found 168  matched 164
+feature counts right   78.4% of drawings
+fully correct          36.5% of drawings (counts right, positions within 1 mm, diameters exact)
+=== WIDTH + HEIGHT
+drawings: 150   reconstructed: 148
+outline height error   mean 0.00 mm   median 0.00   p90 0.00   bias +0.00
+hole centre error      mean 0.33 mm   median 0.00   p90 1.00   bias +0.33
+hole diameter error    mean 0.10 mm   median 0.00   p90 0.50   bias -0.07
+hole diameter exact    80.9%
+slot centre error      mean 0.39 mm   median 0.00   p90 1.12   bias +0.39
+slot length error      mean 0.31 mm   median 0.00   p90 0.50   bias -0.18
+slot width error       mean 0.35 mm   median 0.50   p90 0.50   bias +0.34
+bend position error    mean 0.32 mm   median 0.00   p90 1.00   bias +0.32
+holes                  true 425  found 408  matched 408
+slots                  true 166  found 162  matched 162
+bends                  true 177  found 168  matched 164
+feature counts right   79.7% of drawings
+fully correct          39.9% of drawings (counts right, positions within 1 mm, diameters exact)
+
