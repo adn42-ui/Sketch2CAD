@@ -325,3 +325,45 @@ Rules:
   - WP10 inputs (case d) were not run.
   - Remaining failures are detection problems (lost sub-drawable corners, missed holes), which the solver cannot restore.
   - A 0.3 mm misread within tolerance is applied silently and roughly halves fully correct. WP10 readings must be accurate before integration.
+
+## E18. WP10 round 2: dimension graphics, rim association, decimal check, calibration (all synthetic)
+- **Commit:** merge a93be19 (branch commit cf8ec91, based on c7ccfc5)
+- **Dataset:** SYNTHETIC annotated drawings, `GeneratorConfig.annotated()`, development seeds 7400 and 8000, n=100 each, run once as baseline and once as final. Tuning used seeds 1000–1099 (calibration fitted on 40 tuning drawings, 102 found annotations). The frozen test set was not used.
+- **Command:** `python -m sketch2cad.annotate.bench_annotate --n 100 --seed {7400,8000} --levels 1,2,3` (baseline: add `--round1`).
+- **Correct** = reading ok, association ok, kind, value and target right.
+- **Results (seed 7400 / 8000), baseline → final:**
+
+| Level | 7400 | 8000 |
+|---|---|---|
+| 1 | 0.905 → unchanged | 0.949 → unchanged |
+| 2 | 0.194 → 0.197 | 0.264 → 0.268 |
+| 3 | 0.071 → 0.117 | 0.126 → 0.194 |
+
+  - Level-3 diameters: 0 → 10 of 97 (7400) and 0 → 14 of 95 (8000).
+- **Main limit: text.** Only 45% (7400) / 52% (8000) of annotations are found as a text line. Level 2 (oracle geometry) is only 0.197 / 0.268, so 85% cannot be reached through association work alone.
+- **Changes:** dimension and extension line repair and recovery (`dimgraphics.py`); rim rule and size rule for diameters and radii; bend lines that are really extension lines are ignored; decimal-point plausibility check (marks ambiguous, never replaces silently, needs two other dimensions on the drawing); monotone confidence calibration (`calibrate.py`); separator fix so extension lines that continue a part edge are cut at the corner.
+- **Calibration:** ECE at level 2 0.105 → 0.077 (7400) and 0.082 → 0.072 (8000). The top confidence plateau (0.91) is over-optimistic: accuracy is 0.77 in the 0.80–0.95 bin at 7400.
+- **Regressions and trade-offs:**
+  - Share of usable (ok and associated) annotations that are wrong rose at level 3: 25% → 27% (7400), 13% → 19% (8000).
+  - Association errors among ok links rose: 10/115 and 11/150, versus 4/64 and 2/98 before.
+  - `bench_detect --separate` on seed 7100: one drawing gains one extra cut line (cut precision 0.887 → 0.886). Classic 7000 unchanged.
+  - `bench_ink` 7400: dimension precision 0.623 → 0.703; text unchanged.
+- **Verification by orchestrator:** levels 2 and 3 on both seeds reproduced exactly. Full test suite on the combined WP10 + WP11 tree: 531 passed.
+- **Status: target (≥ 85% at level 3 on both seeds) MISSED. WP10 remains OPEN.** Next: text recall and reading accuracy (WP8/WP9). Dropped whole digits (for example 149 read as 14) are a larger source of confident errors than decimal points.
+
+## E19. Combined check: WP10 readings fed to the WP11 solver (synthetic, orchestrator)
+- **Commit:** a93be19. Script outside the repo (not committed): photo → `detect(separate=True)` → `read_text` → associate (round 2) → `dimensions.from_read_annotations` → `reconstruct(solve=True)`.
+- **Dataset:** SYNTHETIC, development seeds 7400 and 8000, first 40 drawings each.
+- **Fully correct (7400 / 8000):**
+
+| Condition | 7400 | 8000 |
+|---|---|---|
+| Solver off, width given | 2/40 | 2/40 |
+| Solver off, no scale | 0/40 | 0/40 |
+| Solver with WP10 dimensions, no scale | 1/40 | 1/40 |
+| Solver with WP10 dimensions and width | 1/40 | 2/40 |
+
+- **WP10 inputs:** hard 36 / 39, candidate 18 / 22, rejected 48 / 57.
+- **Solver outcomes (with width):** applied 17 / 13; applied bend notes 7 / 5; checked 11 / 9; rejected because they disagree with the drawing 7 / 10; unmatched 7 / 12; candidate unused 2 / 4.
+- **Regression (seed 7400, drawing 26):** WP10 read "146.5" as "146" with hard (confident) status. The 0.5 mm difference is inside the solver tolerance, so it was applied, the outline moved 0.34 mm, and the drawing failed fully correct. This confirms that confident decimal-point losses pass through the solver silently.
+- **Status:** the interface works end to end, but the integration adds nothing yet on photos. It must stay disabled by default.

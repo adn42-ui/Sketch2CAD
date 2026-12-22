@@ -12,7 +12,7 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 | Fully correct rectangular reconstruction | 48–57% on synthetic drawings |
 | Fully correct complex-shape reconstruction | 18–22% on synthetic drawings (was 9%) |
 | Valid complex-shape geometry | 97% on synthetic drawings |
-| Dimension reading and association (WP10, end to end) | 7% of dimensions correct end to end on synthetic drawings (seed 7400); 90–95% given perfect text and geometry |
+| Dimension reading and association (WP10, end to end) | 12–19% of dimensions correct end to end on synthetic drawings (seeds 7400 and 8000); 90–95% given perfect text and geometry |
 | Constraint solver (WP11, opt-in, synthetic, ground-truth dimensions) | 64–77% fully correct (upper bound); about 1–3% on synthetic annotated photos |
 
 How these numbers were measured (the full history, with commits and conditions, is in [docs/EVALUATION_LOG.md](docs/EVALUATION_LOG.md)):
@@ -49,9 +49,9 @@ Complete engineering dimension recognition, feature association and dimension-dr
 - Until then, scale comes from the width and/or height typed on the command line.
 - Positions are rounded to a 0.5 mm grid, which by itself causes errors of up to about 0.7 mm at a corner.
 
-Dimension reading (WP10) now exists. Given perfect text and geometry, it reads and links 90–95% of dimensions on synthetic drawings. Fully end to end, it manages only about 7–11% (synthetic), because handwritten text and dimension lines are not yet separated reliably from the part. Uncertain readings are marked ambiguous or unreadable instead of guessed. A dropped decimal point can still produce a confident wrong value (for example, 2935 for 293.5). None of this has been measured on real sketches.
+Dimension reading (WP10) now exists. Given perfect text and geometry, it reads and links 90–95% of dimensions on synthetic drawings. Fully end to end, it manages only about 12–19% (synthetic), because handwritten text and dimension lines are not yet separated reliably from the part. Uncertain readings are marked ambiguous or unreadable instead of guessed. A dropped decimal point can still produce a confident wrong value (for example, 2935 for 293.5). Whole digits can also be dropped (for example 149 read as 14), and some of these readings are still marked confident. None of this has been measured on real sketches.
 
-A constraint solver (WP11) now exists but is off by default and is not yet connected to dimension reading. On synthetic drawings with perfect (ground-truth) dimensions it reaches 64–77% fully correct; this is an upper bound. On synthetic annotated photos it reaches only about 1–3%, because detection misses features. It refuses decimal-point (x10) errors and never applies uncertain readings, but small misreads within 15% / 2 mm are applied silently. No real-sketch results exist yet.
+A constraint solver (WP11) now exists but is off by default and is not yet connected to dimension reading. On synthetic drawings with perfect (ground-truth) dimensions it reaches 64–77% fully correct; this is an upper bound. On synthetic annotated photos it reaches only about 1–3%, because detection misses features. It refuses decimal-point (x10) errors and never applies uncertain readings, but small misreads within 15% / 2 mm are applied silently. No real-sketch results exist yet. When it was fed real (synthetic-photo) WP10 readings, it gained nothing, and in one test drawing a confident reading with a lost decimal point (146 for 146.5) was applied and made the result wrong, so the connection stays switched off.
 
 ## Real-world validation
 
