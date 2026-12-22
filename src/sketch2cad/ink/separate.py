@@ -251,7 +251,24 @@ def _clean_word(pieces: list[Comp], g: list[int], H: float, w: float) -> bool:
     if len(g) < NOTE_MIN_GLYPHS:
         return False
     mx = max(pieces[i].short for i in g)
-    return mx >= 0.28 * H and mx >= 1.4 * w
+    if not (mx >= 0.28 * H and mx >= 1.4 * w):
+        return False
+    return _consistent_word(pieces, g)
+
+
+def _consistent_word(pieces: list[Comp], g: list[int]) -> bool:
+    """Glyphs of one word are of similar size (pieces of different size are fragments of part geometry),
+    and equal pieces at equal spacing are the dashes of a bend line. Needs three or more pieces."""
+    if len(g) < 3:
+        return True
+    L = np.array([pieces[i].long for i in g])
+    if L.max() > 1.8 * np.median(L) or L.std() > 0.38 * L.mean():
+        return False
+    ctr = np.array([pieces[i].center for i in g])
+    gaps = np.diff(np.sort(ctr @ _row_axis(pieces, g)))
+    if np.median(gaps) > 1.5 * np.median(L):  # glyph centres spread far apart: a row of dashes, not letters
+        return False
+    return not (L.std() < 0.1 * L.mean() and gaps.std() < 0.1 * max(gaps.mean(), 1e-6))
 
 
 def _solid_bar(c: Comp) -> bool:
