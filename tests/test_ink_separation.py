@@ -86,6 +86,13 @@ def test_hole_with_diameter_callout():
     txt2 = _text(img, "2X D6", (735, 415))
     cl = _run(img)
     txt3 = _text(img, "T=2", (230, 520))
+    dim = np.zeros_like(img)  # an overall dimension confirms that the drawing is annotated
+    cv2.arrowedLine(dim, (500, 640), (200, 640), 1, 3, tipLength=0.08)
+    cv2.arrowedLine(dim, (500, 640), (800, 640), 1, 3, tipLength=0.08)
+    cv2.line(dim, (200, 555), (200, 660), 1, 3)
+    cv2.line(dim, (800, 555), (800, 660), 1, 3)
+    img |= dim
+    _text(img, "120", (455, 626))
     cl = _run(img)
     assert _frac(cl.labels, txt2, TEXT) > 0.7
     assert _frac(cl.labels, hole > 0, CUT) > 0.95  # the hole stays part ink
@@ -150,9 +157,48 @@ def test_annotated_synthetic_smoke():
         gtf = fill_halo(gt, binary, w)
         ink = binary > 0
         text_tp = ((cl.labels == TEXT) & (gtf == 4) & ink).sum()
-        if (gtf == 4)[ink].sum() > 200:
+        if cl.text_boxes and (gtf == 4)[ink].sum() > 200:  # separation accepted for this drawing
             assert text_tp / max(int((gtf == 4)[ink].sum()), 1) > 0.4  # finds a good part of the text
             assert text_tp / max(int((cl.labels == TEXT).sum()), 1) > 0.5  # and little else
         # the part is left mostly alone
         part = (gtf == 1) & ink
         assert ((cl.labels == CUT) & part).sum() / max(int(part.sum()), 1) > 0.8
+
+
+def _unannotated_masks(shapes: str, seed: int, n: int):
+    """Ink masks of simulated photos of drawings WITHOUT annotations (tuning seeds)."""
+    from sketch2cad import bench_detect as bd
+    from sketch2cad.camera import photograph
+    from sketch2cad.preprocess import PaperNotFound, preprocess
+    from sketch2cad.render import make_render_info
+    from sketch2cad.sketchify import sketchify
+    from sketch2cad.synthetic import generate_pattern
+
+    out = []
+    for i in range(n):
+        rng = np.random.default_rng([seed, i])
+        pattern = generate_pattern(rng, bd.config_for(shapes))
+        info = make_render_info(pattern, 4.0, margin_mm=float(rng.uniform(15, 40)))
+        sketch, _ = sketchify(pattern, info, rng)
+        photo, _, _ = photograph(sketch, rng)
+        try:
+            out.append(preprocess(photo).mask)
+        except PaperNotFound:
+            continue
+    return out
+
+
+def test_no_annotations_changes_nothing_on_synthetic_drawings():
+    """Without annotations the separator takes nothing out (checked on 12 classic + 12 varied tuning
+    drawings) and detect() gives the same result with and without it (checked on a few)."""
+    from sketch2cad.detect import detect
+
+    masks = _unannotated_masks("classic", 1000, 12) + _unannotated_masks("varied", 1000, 12)
+    for m in masks:
+        b = (m > 0).astype(np.uint8)
+        cl = _run(b)
+        assert np.array_equal(cl.labels, b * CUT)
+    for m in masks[:2] + masks[12:14]:
+        a, b = detect(m, separate=True), detect(m, separate=False)
+        for f in ("holes", "slots", "bend_lines", "cut_lines", "arcs"):
+            assert getattr(a, f) == getattr(b, f), f

@@ -265,6 +265,47 @@ def _has_loop(c: Comp, w: float) -> bool:
     return False
 
 
+def _outline_like(c: Comp) -> bool:
+    """An enclosed clear area covering much of the bounding box: a hole or slot outline, never a digit."""
+    m, x0, y0 = _crop_mask(c, pad=1)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((1 - m).astype(np.uint8), connectivity=4)
+    box = float((c.x1 - c.x0 + 1) * (c.y1 - c.y0 + 1))
+    for k in range(1, n):
+        x, y, wd, ht, area = st[k]
+        if x == 0 or y == 0 or x + wd >= m.shape[1] or y + ht >= m.shape[0]:
+            continue
+        if area >= 0.4 * box:
+            return True
+    return False
+
+
+def _circle_like(pieces: list[Comp], g: list[int], H: float) -> bool:
+    """Do the pieces of a "word" lie on one big circle (a hole outline cut open by a line)? Glyph strokes
+    never trace a circle of more than about the glyph height across."""
+    pts = np.concatenate([pieces[i].pts for i in g]).astype(float)
+    if len(pts) < 30:
+        return False
+    A = np.column_stack([2 * pts[:, 0], 2 * pts[:, 1], np.ones(len(pts))])
+    b = (pts ** 2).sum(1)
+    try:
+        sol = np.linalg.lstsq(A, b, rcond=None)[0]
+    except np.linalg.LinAlgError:
+        return False
+    cx, cy = sol[0], sol[1]
+    r2 = sol[2] + cx * cx + cy * cy
+    if r2 <= 0:
+        return False
+    r = math.sqrt(r2)
+    if r < 0.6 * H or r > 6 * H:
+        return False
+    d = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
+    if float(np.abs(d - r).mean()) > 0.07 * r:
+        return False
+    ang = np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx)
+    hist = np.histogram(ang, bins=12, range=(-math.pi, math.pi))[0]
+    return int((hist > 0).sum()) >= 4
+
+
 def _is_arc(c: Comp, w: float) -> bool:
     """A single smooth circular arc (a slot cap, a fillet): not a glyph blob."""
     m, x0, y0 = _crop_mask(c)
@@ -562,6 +603,9 @@ def _paint(mask: np.ndarray, c: Comp) -> None:
     mask[p[:, 1], p[:, 0]] = 1
 
 
+MIN_NOTE_WORDS = 10**9  # text-only acceptance disabled: it let broken pencil edges through on unannotated drawings
+
+
 def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasses:
     """Label every ink pixel of ``binary`` (uint8, 1 = ink) as part, dimension graphics or text."""
     binary = (binary > 0).astype(np.uint8)
@@ -584,9 +628,6 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
         _paint(text1, comps[i])
     text1 &= binary
     text1d = cv2.dilate(text1, np.ones((3, 3), np.uint8))
-
-    if not words:
-        return _identity(binary)  # no free-standing text anywhere: nothing to separate
 
     # ---- 2. straight lines (glyphs already found are left out) and the pieces between them
     Lmin = 1.5 * H
@@ -624,7 +665,19 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     if not words:
         return _identity(binary)
     H = _height_from_words(pieces, words, H)
-    words = [g for g in words if 0.55 * H <= _glyph_h(pieces, g) <= 1.7 * H]  # one pen size per drawing
+    words = [g for g in words if 0.55 * H <= _glyph_h(pieces, g) <= 1.7 * H
+             and not any(_outline_like(pieces[i]) for i in g) and not _circle_like(pieces, g, H)]  # one pen size per drawing; no hole outlines
+    if not words:
+        return _identity(binary)
+    # Fragments of a broken part edge look like glyphs, but they sit ON the line; real text sits beside it.
+    def _on_line(g):
+        cen = np.mean([pieces[i].center for i in g], axis=0)
+        for s_ in segs:
+            if s_.length >= 4.0 * H and 0.0 <= float(s_.along(cen)) <= s_.length and abs(float(s_.perp(cen))) <= 0.35 * H:
+                return True
+        return False
+
+    words = [g for g in words if not _on_line(g)]
     if not words:
         return _identity(binary)
     lone = [i for i in lone if i not in {j for g in words for j in g}]
@@ -641,8 +694,11 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
             _paint(text0, pieces[i])
     text0 = cv2.dilate(text0, np.ones((5, 5), np.uint8))
     _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary, text0)
-    if not any(s_.kind == "dim" for s_ in segs) and len(words) < 3:
-        return _identity(binary)  # one stray "word" and no dimension line: not an annotated drawing
+    if not any(s_.kind == "dim" and s_.feat and s_.feat.get("strong") for s_ in segs):
+        if len(words) < MIN_NOTE_WORDS:
+            return _identity(binary)  # no confirmed dimension line and hardly any text: not annotated
+        for s_ in segs:  # text only: without a confirmed dimension line nothing is claimed as graphics
+            s_.kind = "cut"
     extra_words = _lone_glyphs(segs, pieces, lone, boxes, in_word, H)
     for g in extra_words:
         words.append(g)
@@ -799,6 +855,36 @@ def _coverage(binary: np.ndarray, s: Seg, w: float) -> tuple[float, int]:
     return cov, gaps
 
 
+def _end_profile(s: Seg, end: int, ink: np.ndarray, H: float, w: float) -> str:
+    """What stands at one end of a segment: 'arrow' (small ink on both sides: arrowhead, tick, dot),
+    'ext' (an extension line crossing it: ink far on one side, a short overshoot on the other),
+    'T' (a long line on both sides: the segment just meets a part edge) or 'none'."""
+    e = s.p1 if end else s.p0
+    u = -s.d if end else s.d
+    step = 2.0
+    a = np.arange(-0.5 * H, 1.0 * H, step)
+    h, wd = ink.shape
+
+    def count(lo, hi, sgn):
+        lat = np.arange(lo, hi, step) * sgn
+        pts = e[None, None] + a[:, None, None] * u[None, None] + lat[None, :, None] * s.n[None, None]
+        x = np.clip(np.round(pts[..., 0]).astype(int), 0, wd - 1)
+        y = np.clip(np.round(pts[..., 1]).astype(int), 0, h - 1)
+        return int(ink[y, x].sum()) * step * step
+
+    t0 = 0.5 * max(s.thick, w) + 1.5
+    need = 0.8 * w * w
+    ls, rs = count(t0, 0.6 * H, 1.0) > need, count(t0, 0.6 * H, -1.0) > need
+    lf, rf = count(1.5 * H, 2.4 * H, 1.0) > need, count(1.5 * H, 2.4 * H, -1.0) > need
+    if lf and rf:
+        return "T"
+    if ls and rs and not (lf or rf):
+        return "arrow"
+    if ls and rs and (lf != rf):
+        return "ext"
+    return "none"
+
+
 def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None, text_mask=None) -> None:
     side_ink = binary if text_mask is None else (binary & (1 - text_mask))
     for s in segs:
@@ -820,6 +906,10 @@ def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None
         score = 2.0 * txt + 1.0 * npiece + 0.4 * ncross
         if dashed:  # a dashed line is a bend line
             continue
+        p0, p1 = _end_profile(s, 0, side_ink, H, w), _end_profile(s, 1, side_ink, H, w)
+        s.feat.update(ends=(p0, p1))
+        good = [p in ("arrow", "ext") for p in (p0, p1)]
+        s.feat["strong"] = bool(txt and any(good) and "T" not in (p0, p1))
         if score >= 3.0 or (txt and npiece + ncross >= 1 and npiece >= 1):
             s.kind = "dim"
     dims = [s for s in segs if s.kind == "dim"]

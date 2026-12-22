@@ -86,10 +86,12 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = True) -> Detections
     w = estimate_stroke_width(binary)
     ys, xs = np.nonzero(binary)
     size = float(math.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
+    full_bends: list[Segment] = []
     if separate:
         classes = separate_annotations(binary, w, size)
         out.ink_classes, out.text_boxes = classes, classes.text_boxes
         if (classes.labels > CUT).any() and (classes.labels == CUT).any():  # something was taken out
+            full_bends = _protect_bend_dashes(classes, binary, w, size)
             binary = classes.part_ink()
             ys, xs = np.nonzero(binary)
             size = float(math.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
@@ -97,6 +99,8 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = True) -> Detections
 
     routing = classify_ink(binary, w, size)
     out.holes, out.slots, out.bend_lines = routing.holes, routing.slots, routing.bend_lines
+    if full_bends:  # bend lines are found on the full ink: separation never costs a bend line
+        out.bend_lines = full_bends
     solid_mask = routing.solid_mask
     if out.ink_classes is not None and out.bend_lines:
         _mark_bends(out.ink_classes, out.bend_lines, w, binary)
@@ -133,6 +137,22 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = True) -> Detections
     # Bend lines run edge to edge: stretch each to the outline it crosses.
     out.bend_lines = [extend_to_cut_lines(b, out.cut_lines, 0.6 * size) for b in out.bend_lines]
     return out
+
+
+def _protect_bend_dashes(classes: InkClasses, binary: np.ndarray, w: float, size: float) -> list[Segment]:
+    """Dashes that classical routing groups into a bend line stay part ink: the separator may have taken
+    some of them for text or dimension graphics. (The routing is run on the full ink only for drawings
+    where the separator took something out.)"""
+    pre = classify_ink(binary, w, size)
+    if not pre.bend_lines:
+        return []
+    guard = np.zeros(binary.shape, np.uint8)
+    thick = int(round(2 * (1.5 * w + 0.005 * size)))
+    for b in pre.bend_lines:
+        cv2.line(guard, (int(round(b.p0[0])), int(round(b.p0[1]))), (int(round(b.p1[0])), int(round(b.p1[1]))), 1, thick)
+    back = (guard > 0) & (binary > 0) & (classes.labels > CUT)
+    classes.labels[back] = CUT
+    return pre.bend_lines
 
 
 def _mark_bends(classes: InkClasses, bend_lines: list[Segment], w: float, part: np.ndarray) -> None:
