@@ -116,6 +116,12 @@ class Annotation:
     target: Target | None         # edge id(s) / node pair / circle the value refers to
     confidence: float
 
+# dimensions.py   (implemented; the WP10 -> WP11 contract, see the module docstring)
+class DimensionInput:  id, kind, value (mm / deg), target (GT vocabulary), reliability: hard | candidate,
+                       confidence, source: ground_truth | wp10 | user, frame: pattern_mm | page_px,
+                       anchors (feature coordinates in that frame), count, extra, alternatives, target_candidates
+from_ground_truth(pattern) / from_read_annotations(reads, det) -> (inputs, rejected)
+
 # solve.py
 class Constraint:                 # inferred or from an annotation
     kind: str                     # horizontal, vertical, parallel, perpendicular, equal_length,
