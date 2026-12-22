@@ -37,8 +37,7 @@ Command line::
     python -m sketch2cad.bench_reconstruct --gt-driven --n 200 --seed 3100
 
 ``--gt-driven`` isolates reconstruction from detection: it feeds ``reconstruct``
-Detections derived from the ground truth (``bench_detect.ground_truth_in_page``
-plus the rectangular cutouts) with endpoint noise, for varied patterns with
+Detections derived from the ground truth (``bench_detect.ground_truth_in_page``) with endpoint noise, for varied patterns with
 width and height given. A drawing passes if the outline topology is right, every
 vertex of the outline and of every cutout is within 0.5 mm of the (sharpened)
 ground truth, and all cutouts are found.
@@ -353,7 +352,7 @@ def gt_detections(pattern: FlatPattern, rng: np.random.Generator, noise_px: floa
     """Detections derived from the ground truth, with endpoint noise.
 
     Boundary and rectangular-cutout lines and arcs, bend lines, holes and slots come from
-    ``bench_detect.ground_truth_in_page`` (the cutouts' lines and arcs are added here). Every line
+    ``bench_detect.ground_truth_in_page`` (which includes the rectangular cutouts' lines and arcs). Every line
     and bend endpoint moves by Gaussian noise per coordinate with sigma ``noise_px / 3`` (so
     ``noise_px`` is the 3-sigma bound, and noise is clipped at it); arc centres and radii by half of
     that, arc angles by up to 1 degree, hole centres by half of it. Returns the
@@ -362,15 +361,6 @@ def gt_detections(pattern: FlatPattern, rng: np.random.Generator, noise_px: floa
     info = make_render_info(pattern, px_per_mm, margin_mm=20.0)
     frame = PageFrame(info, 1.0, 1.0)
     det = ground_truth_in_page(pattern, frame)
-    for loop in pattern.cutouts:
-        if _is_slot(loop):
-            continue
-        for seg in loop.segments:
-            if isinstance(seg, Arc):
-                det.arcs.append(ArcSegment(frame.px(seg.center.x, seg.center.y), seg.radius * frame.px_per_mm,
-                                           (-seg.end_angle) % 360.0, (-seg.start_angle) % 360.0))
-            else:
-                det.cut_lines.append(Segment(frame.px(seg.start.x, seg.start.y), frame.px(seg.end.x, seg.end.y)))
 
     def noise(s: float) -> float:  # Gaussian with sigma = s / 3, never beyond +-s
         return float(np.clip(rng.normal(0.0, s / 3.0), -s, s)) if s > 0 else 0.0

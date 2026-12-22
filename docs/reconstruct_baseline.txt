@@ -1,48 +1,48 @@
 # python -m sketch2cad.bench_reconstruct --n 150 --seed 8000 [--both]  (unseen seed; classic rectangles)
 === WIDTH ONLY
-drawings: 150   reconstructed: 149   valid pattern: 99.3%   via convex fallback: 8
-outline IoU            mean 0.9951   median 0.9979   p10 0.9870   min 0.9432
-outline Hausdorff      mean 0.52 mm   median 0.50   p90 1.00   bias +0.52
-outline topology right 99.3% of drawings (corner features under 2 stroke widths ignored; median threshold 2.53 mm)
-outline height error   mean 0.52 mm   median 0.50   p90 1.00   bias +0.52
+drawings: 150   reconstructed: 149   valid pattern: 99.3%   via convex fallback: 7
+outline IoU            mean 0.9924   median 0.9979   p10 0.9870   min 0.5416
+outline Hausdorff      mean 0.73 mm   median 0.50   p90 1.00   bias +0.73
+outline topology right 98.7% of drawings (corner features under 2 stroke widths ignored; median threshold 2.56 mm)
+outline height error   mean 0.73 mm   median 0.50   p90 1.00   bias +0.73
 hole centre error      mean 0.43 mm   median 0.50   p90 1.12   bias +0.43
 hole diameter error    mean 0.10 mm   median 0.00   p90 0.50   bias -0.07
 hole diameter exact    80.6%
-slot centre error      mean 0.46 mm   median 0.50   p90 1.33   bias +0.46
-slot length error      mean 0.31 mm   median 0.00   p90 0.50   bias -0.15
+slot centre error      mean 0.43 mm   median 0.50   p90 1.12   bias +0.43
+slot length error      mean 0.25 mm   median 0.00   p90 0.50   bias -0.09
 slot width error       mean 0.34 mm   median 0.50   p90 0.50   bias +0.34
-bend position error    mean 0.33 mm   median 0.00   p90 1.00   bias +0.33
+bend position error    mean 0.32 mm   median 0.00   p90 1.00   bias +0.32
 cutout centre error    (none)
 cutout area error      (none)
-holes                  true 430  found 413  matched 413
-slots                  true 168  found 165  matched 164
-bends                  true 179  found 168  matched 166
-cutouts                true 0  found 0  matched 0
+holes                  true 430  found 412  matched 412
+slots                  true 168  found 163  matched 162
+bends                  true 179  found 167  matched 165
+cutouts                true 0  found 1  matched 0
 feature counts right   79.9% of drawings (holes, slots, bends)
-cutout count right     100.0% of drawings
-fully correct          39.6% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
-fully correct (legacy) 39.6% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
+cutout count right     99.3% of drawings
+fully correct          40.3% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
+fully correct (legacy) 40.3% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
 
 === WIDTH + HEIGHT
-drawings: 150   reconstructed: 149   valid pattern: 99.3%   via convex fallback: 8
-outline IoU            mean 0.9999   median 1.0000   p10 1.0000   min 0.9885
-outline Hausdorff      mean 0.01 mm   median 0.00   p90 0.00   bias +0.01
-outline topology right 99.3% of drawings (corner features under 2 stroke widths ignored; median threshold 2.54 mm)
-outline height error   mean 0.00 mm   median 0.00   p90 0.00   bias +0.00
-hole centre error      mean 0.31 mm   median 0.00   p90 0.71   bias +0.31
+drawings: 150   reconstructed: 149   valid pattern: 99.3%   via convex fallback: 7
+outline IoU            mean 0.9988   median 1.0000   p10 1.0000   min 0.8345
+outline Hausdorff      mean 0.22 mm   median 0.00   p90 0.00   bias +0.22
+outline topology right 98.7% of drawings (corner features under 2 stroke widths ignored; median threshold 2.54 mm)
+outline height error   mean 0.03 mm   median 0.00   p90 0.00   bias +0.03
+hole centre error      mean 0.30 mm   median 0.00   p90 0.71   bias +0.30
 hole diameter error    mean 0.09 mm   median 0.00   p90 0.50   bias -0.07
 hole diameter exact    81.1%
-slot centre error      mean 0.37 mm   median 0.00   p90 1.12   bias +0.37
-slot length error      mean 0.30 mm   median 0.00   p90 0.50   bias -0.17
-slot width error       mean 0.35 mm   median 0.50   p90 0.50   bias +0.34
-bend position error    mean 0.31 mm   median 0.00   p90 1.00   bias +0.31
+slot centre error      mean 0.34 mm   median 0.00   p90 1.12   bias +0.34
+slot length error      mean 0.24 mm   median 0.00   p90 0.50   bias -0.11
+slot width error       mean 0.34 mm   median 0.50   p90 0.50   bias +0.33
+bend position error    mean 0.29 mm   median 0.00   p90 1.00   bias +0.29
 cutout centre error    (none)
 cutout area error      (none)
-holes                  true 430  found 413  matched 413
-slots                  true 168  found 165  matched 165
-bends                  true 179  found 168  matched 166
-cutouts                true 0  found 0  matched 0
+holes                  true 430  found 412  matched 412
+slots                  true 168  found 163  matched 163
+bends                  true 179  found 167  matched 165
+cutouts                true 0  found 1  matched 0
 feature counts right   80.5% of drawings (holes, slots, bends)
-cutout count right     100.0% of drawings
-fully correct          41.6% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
-fully correct (legacy) 41.6% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
+cutout count right     99.3% of drawings
+fully correct          42.3% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
+fully correct (legacy) 42.3% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
