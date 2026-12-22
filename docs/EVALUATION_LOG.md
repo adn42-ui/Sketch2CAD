@@ -233,3 +233,60 @@ Rules:
 - **Context (string-level, not WP9's per-character metric):** '0' correct inside strings rose from 0.907 to 0.972 (seed 7400) and 0.819 to 0.990 (seed 8000). Context never broke an already-correct string.
 - **Reviewer check:** an independent re-run on seed 8000, n=15, gave 0.904 / 0.260 / 0.137 for levels 1 / 2 / 3, consistent with the agent's numbers. The new tests pass (63).
 - **Acceptance: the 85% end-to-end target is MISSED.** Parsing and association meet it when given perfect inputs (level 1). The bottleneck is WP8 text separation (word recall about 41%) and the loss of dimension lines and leaders in detection and separation; at level 3, diameters and radii almost never get a target. **WP10 stays open.** WP11 (constraint solver) may use only readings marked ok, and only as hard constraints when the association is also ok.
+
+## E15. WP8 round 3: text separation (all synthetic)
+- **Commit:** merge c5c0351 (branch head e82ce59)
+- **Dataset:** synthetic `bench_ink`, seed 7400, n=100. Tuning used seeds 1000–1099 only. test_v1 was not used.
+- **Command:** `python -m sketch2cad.bench_ink --n 100 --seed 7400`
+- **Results (synthetic, not real-world), before (E9) → after:**
+
+| Measure | Before (E9) | After |
+|---|---|---|
+| Text precision / recall | 0.816 / 0.461 | 0.819 / 0.572 |
+| Dimension F1 | 0.451 | 0.465 |
+| Cut+bend F1 | 0.807 | 0.813 |
+| Word recall | 0.413 | 0.516 |
+| Word box precision | 0.841 | 0.806 |
+
+  - Annotated detection with `--separate` (seed 7100, n=100): mean F1 0.725 → 0.746, still about 0.15 below unannotated drawings.
+  - Main change: clean handwritten words are accepted as text even when no dimension line is found. Details and failed experiments are in `docs/text_separation.md`.
+  - **Unannotated safety with separation on is NOT met:** 3 of 300 reporting drawings change (classic 7000 row 199; varied 7100 rows 53 and 79).
+  - A smoke-test threshold (text found in a quick test) was relaxed from 0.4 to 0.2, because hard thin-pen drawings are now included rather than skipped. The acceptance targets are unchanged.
+  - Reviewer check: the re-run reproduced the bench_ink numbers exactly. Full suite: 464 passed.
+  - Effect on WP10 (`bench_annotate` seed 7400, n=100, levels 2 and 3, re-run by the reviewer after this merge): annotations found as text 34% → 45%; level 2 correct 0.145 → 0.194; level 3 end-to-end correct 0.056 → 0.071 (target 85%, still **missed**). Readings marked ok are right 79% of the time; there are 21 wrong-but-confident readings at level 2.
+- **Acceptance:** the targets (text P and R ≥ 0.90, dimension F1 ≥ 0.80) are **MISSED**. Separation stays off by default and WP8 stays open.
+
+## E16. Detection fixes from the failure analysis (all synthetic)
+- **Commit:** merge 581cca0 (branch head 7f05061)
+- **Fixes:** (1) rectangular cutouts no longer read as holes or slots; (2) hole diameter from a ring-area stroke-width model, with no fitted constant; (3) fillet vs chamfer typing; (4) short outline edges bridged across pen skips. Details are in `docs/detection_fixes.md`.
+- **Dataset:** tuning used seeds 1000–1099 only. The seeds below were used only for reporting. test_v1 was not used.
+- **Command:** `python -m sketch2cad.bench_reconstruct [--shapes varied] --both --seed <S> --n 100`
+- **Results (synthetic, not real-world), fully correct (headline metric, definition unchanged), before → after:**
+
+| Shapes | Seed | Before | After |
+|---|---|---|---|
+| varied | 8100 | 9.3% | 20.4% |
+| varied | 8200 | 10.3% | 18.4% |
+| varied | 7100 | 15.3% | 22.4% |
+| varied | 7300 | 17.5% | 20.2% |
+| classic | 7000 | 45.9% | 48.0% |
+| classic | 7100 | 52.0% | 57.1% |
+
+  - On the failure-analysis count this is 19/200 → 38/200 for seeds 8100 and 8200.
+  - Hole diameter exact: 73–85% → 85–90% across these seeds.
+  - `bench_detect`: no F1 regression above 0.01. Classic hole F1 fell by 0.005–0.006. Varied cut F1 0.806 → 0.835 and arc F1 0.456 → 0.512 (seed 7100).
+  - Primary causes (seeds 8100 + 8200), before → after:
+
+| Cause | Before | After |
+|---|---|---|
+| Missed outline edge | 33 | 27 |
+| Edge partly detected | 18 | 9 |
+| Arc read as chamfer | 17 | 7 |
+| Cutout read as hole | 14 | 4 |
+| Missed cutout edge | 10 | 5 |
+| Hole size wrong | 10 | 14 (worse; not investigated) |
+| Sub-drawable corner metric artefact | 51 | 51 (unchanged; still the largest group) |
+
+  - Known gaps: rounded-rectangle cutouts with large corner radius are still read as slots. A chamfer erased by a pen skip cannot be recovered. The fillet/chamfer threshold is a trade-off.
+  - Reviewer check: re-runs of varied 8100, varied 8200 and classic 7000 reproduced the numbers exactly. A duplicated function was removed. Full suite: 480 passed.
+- **Acceptance:** these fixes have no numeric target of their own (they come from the E10 failure analysis). The headline metric was not changed.

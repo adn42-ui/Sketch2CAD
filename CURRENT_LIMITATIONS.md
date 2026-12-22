@@ -9,10 +9,10 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 | Synthetic handwriting recognition (model v0.2, all classes) | 96.4% accuracy (v0.1: 97.4%; target 97.0%, not yet met); 98.4% when restricted to digits. Most errors are 0 vs O and x vs ×, which WP10 must resolve by context |
 | Real handwritten digits (EMNIST test, model v0.2, all classes) | 99.2% accuracy (v0.1: 53%) |
 | Real handwritten digits (EMNIST test, digit-restricted) | 99.2% accuracy (v0.1: 69%) |
-| Fully correct rectangular reconstruction | 42% on synthetic drawings |
-| Fully correct complex-shape reconstruction | 9% on synthetic drawings |
+| Fully correct rectangular reconstruction | 48–57% on synthetic drawings |
+| Fully correct complex-shape reconstruction | 18–22% on synthetic drawings (was 9%) |
 | Valid complex-shape geometry | 97% on synthetic drawings |
-| Dimension reading and association (WP10, end to end) | 6–11% of dimensions correct on synthetic drawings; 90–95% given perfect text and geometry |
+| Dimension reading and association (WP10, end to end) | 7% of dimensions correct end to end on synthetic drawings (seed 7400); 90–95% given perfect text and geometry |
 
 How these numbers were measured (the full history, with commits and conditions, is in [docs/EVALUATION_LOG.md](docs/EVALUATION_LOG.md)):
 
@@ -39,7 +39,7 @@ Small chamfers and rounded corners can be difficult to distinguish, particularly
 
 ## Annotated drawings (dimensions and text on the sketch)
 
-When a drawing carries handwritten dimensions and notes, the detector can mistake text, arrows and dimension lines for part features. On synthetic annotated drawings, mean detection F1 is about 0.69 without separation and 0.73 with the experimental separator, compared with about 0.90 on the same shapes without annotations. The separator (WP8) has not met its targets: it finds only about half of the handwritten text, and it is switched off by default. Expect real annotated sketches to be harder still.
+When a drawing carries handwritten dimensions and notes, the detector can mistake text, arrows and dimension lines for part features. On synthetic annotated drawings, mean detection F1 is about 0.69 without separation and about 0.75 with the experimental separator (measured on different seeds and code versions, so treat the difference as approximate), compared with about 0.90 on the same shapes without annotations. The separator (WP8) has not met its targets: it now finds a little over half of the handwritten text (recall 0.57; precision 0.82; target 0.90), and it is switched off by default. Expect real annotated sketches to be harder still.
 
 ## Dimension interpretation
 
@@ -48,7 +48,7 @@ Complete engineering dimension recognition, feature association and dimension-dr
 - Until then, scale comes from the width and/or height typed on the command line.
 - Positions are rounded to a 0.5 mm grid, which by itself causes errors of up to about 0.7 mm at a corner.
 
-Dimension reading (WP10) now exists. Given perfect text and geometry, it reads and links 90–95% of dimensions on synthetic drawings. Fully end to end, it manages only 6–11% (synthetic), because handwritten text and dimension lines are not yet separated reliably from the part. Uncertain readings are marked ambiguous or unreadable instead of guessed. A dropped decimal point can still produce a confident wrong value (for example, 2935 for 293.5). None of this has been measured on real sketches.
+Dimension reading (WP10) now exists. Given perfect text and geometry, it reads and links 90–95% of dimensions on synthetic drawings. Fully end to end, it manages only about 7–11% (synthetic), because handwritten text and dimension lines are not yet separated reliably from the part. Uncertain readings are marked ambiguous or unreadable instead of guessed. A dropped decimal point can still produce a confident wrong value (for example, 2935 for 293.5). None of this has been measured on real sketches.
 
 ## Real-world validation
 
