@@ -325,6 +325,19 @@ def _is_arc(c: Comp, w: float) -> bool:
     return r < 4.0 * c.long and rms <= 0.08 * r + 0.3 * w and angular_coverage(pts, cx, cy) >= 0.25
 
 
+def _big_arc(c: Comp, H: float, w: float) -> bool:
+    """A smooth circular arc of a radius no handwritten glyph has (a fillet, a slot end, part of a hole ring)."""
+    if c.n < 20:
+        return False
+    m, x0, y0 = _crop_mask(c)
+    sk = np.nonzero(skeletonize(m > 0))
+    pts = np.column_stack([sk[1], sk[0]]).astype(float)
+    if len(pts) < 10:
+        return False
+    cx, cy, r, rms = fit_circle(pts)
+    return 0.8 * H <= r <= 8.0 * H and rms <= 0.06 * r + 0.3 * w and angular_coverage(pts, cx, cy) >= 0.2
+
+
 def _glyph_h(comps: list[Comp], g: list[int]) -> float:
     """Glyph height of a word: the long side of its glyphs (a blob of touching glyphs: its short side)."""
     if len(g) == 1:
@@ -621,6 +634,7 @@ def _paint(mask: np.ndarray, c: Comp) -> None:
     mask[p[:, 1], p[:, 0]] = 1
 
 
+OWN_LO, OWN_HI, OWN_P = 0.08, 0.92, 1.5  # a word is beside a line when it is within OWN_P glyph heights across and between these fractions along
 BRIDGE_W, MIN_COVER = 1.2, 0.8  # line finding: bridge pen dropouts up to BRIDGE_W stroke widths; a line needs MIN_COVER ink along it
 MERGE_MIN_LEN, MERGE_GAP = 1.5, 8.0  # collinear long segments with a gap of up to MERGE_GAP glyph heights are one line
 CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most this many glyph heights
@@ -716,7 +730,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
                 return True
         return False
 
-    words = [g for g in words if not _from_outline(g)]
+    words = [g for g in words if not _from_outline(g) and not any(_big_arc(pieces[i], H, w) for i in g)]
     if not words:
         return _identity(binary)
     lone = [i for i in lone if i not in {j for g in words for j in g}]
@@ -804,7 +818,7 @@ def _text_owners(segs: list[Seg], boxes: list[TextBox], H: float) -> set[int]:
             if s.length < 2.0 * H or _ang_diff(tb.angle_deg % 180.0, _seg_angle(s)) > 30:
                 continue
             a, p = float(s.along(c)), abs(float(s.perp(c)))
-            if 0.08 * s.length <= a <= 0.92 * s.length and p <= 0.5 * tb.height + 1.5 * H and p < bd:
+            if OWN_LO * s.length <= a <= OWN_HI * s.length and p <= 0.5 * tb.height + OWN_P * H and p < bd:
                 best, bd = s, p
         if best is not None:
             owners.add(id(best))
@@ -961,7 +975,7 @@ def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None
         both = False and all(good) and s.length >= 3.0 * H
         s.feat["both"] = both
         s.feat["strong"] = bool((txt and any(good) and "T" not in (p0, p1)) or both)
-        if score >= 3.0 or (txt and npiece + ncross >= 1 and npiece >= 1) or both:
+        if score >= 3.0 or (txt and npiece + ncross >= 1 and npiece >= 1) or both or s.feat["strong"]:
             s.kind = "dim"
     dims = [s for s in segs if s.kind == "dim"]
     queue = [t for t in segs if t.kind == "cut"]
@@ -1094,7 +1108,10 @@ def _cluster_words(pieces: list[Comp], taken: set[int], segs: list[Seg], H: floa
         L, S = max(rw, rh) + 1, min(rw, rh) + 1
         if not (0.5 * H <= S <= 1.9 * H and 1.0 * H <= L <= 14 * H):
             continue
-        if from_outline(g) or _circle_like(pieces, g, H):
+        if from_outline(g) or _circle_like(pieces, g, H) or any(_big_arc(pieces[i], H, w) for i in g):
+            continue
+        ctr = np.mean([pieces[i].center for i in g], axis=0)
+        if any(np.hypot(*(ctr - e)) <= 1.6 * H for s_ in segs if s_.kind != "cut" for e in (s_.p0, s_.p1)):
             continue
         out.append(g)
     return out
