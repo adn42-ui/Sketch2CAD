@@ -65,6 +65,7 @@ from .textread import TextRead, read_slots, read_text
 
 TARGET = 0.85  # WP10 done-when, end to end
 POS_TOL_MM = 1.5
+ROUND2 = True  # WP10 round 2 additions (graphics repair and recovery); --round1 switches them off for a before/after run
 LEVELS = ("oracle text + oracle geometry", "oracle geometry, real text pipeline", "end to end (real detection)")
 
 
@@ -185,6 +186,98 @@ def detected_graphics(det: Detections, binary_w: float, size: float, H: float) -
         return []
     segs = find_segments(m, binary_w, size, max(1.2 * H, 6.0))
     return [Segment((float(x.p0[0]), float(x.p0[1])), (float(x.p1[0]), float(x.p1[1]))) for x in segs]
+
+
+def feature_detected(s: Sample, det: Detections, gi: int) -> bool | None:
+    """Was the hole / fillet arc a diameter or radius callout refers to detected at all (centre within tolerance)?"""
+    gtt = s.pattern.annotations[gi].target
+    tol = POS_TOL_MM * s.ppm
+    if gtt["type"] == "hole":
+        c = s.to_page([[s.pattern.holes[gtt["index"]].center.x, s.pattern.holes[gtt["index"]].center.y]])[0]
+        return any(np.linalg.norm(np.array(h.center) - c) <= max(tol, 0.4 * h.radius) for h in det.holes)
+    if gtt["type"] == "boundary_arc":
+        seg = s.pattern.boundary.segments[gtt["index"]]
+        c = s.to_page([[seg.center.x, seg.center.y]])[0]
+        return any(np.linalg.norm(np.array(a.center) - c) <= max(tol, 0.3 * seg.radius * s.ppm) for a in det.arcs)
+    return None
+
+
+def _sample_points(a, b, step: float = 2.0) -> np.ndarray:
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    n = max(2, int(np.hypot(*(b - a)) / step))
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    return a + t * (b - a)
+
+
+def graphic_stage(s: Sample, det: Detections, gr: list[Segment], gi: int, w: float) -> dict:
+    """Where the graphic a ground-truth annotation needs is lost (WP10 round 2 instrumentation).
+
+    The needed graphic is the dimension line (length) or the leader (diameter, radius; its last
+    segment, the one touching the text). Stages: ``ink`` (the line is in the binary ink), ``label``
+    (what the separator called that ink: ``dim`` / ``cut`` / ``text`` / ``other`` / ``split`` when
+    mixed) and ``found`` (a detected dimension segment lies along it)."""
+    gt = s.pattern.annotations[gi]
+    if gt.kind == "length" and gt.dim_line is not None:
+        pl = np.asarray(gt.dim_line, float)
+    elif gt.kind in ("diameter", "radius") and gt.leader is not None:
+        pl = np.asarray(gt.leader, float)
+    else:
+        return {"gfx_req": None}
+    q = s.to_page(pl)
+    pts = np.vstack([_sample_points(u, v) for u, v in zip(q[:-1], q[1:])])
+    h, wd = s.mask.shape[:2]
+    xi = np.clip(np.round(pts[:, 0]).astype(int), 0, wd - 1)
+    yi = np.clip(np.round(pts[:, 1]).astype(int), 0, h - 1)
+    r = max(1, int(round(1.5 * w)))
+    ink_n = cv2.dilate((s.mask > 0).astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+    on_ink = ink_n[yi, xi] > 0
+    cov = float(on_ink.mean())
+    out = {"gfx_req": "dim_line" if gt.kind == "length" else "leader", "gfx_ink": cov}
+    labels = det.ink_classes.labels if det.ink_classes is not None else None
+    lab = "none"
+    if cov >= 0.6 and labels is not None:
+        fr = {}
+        for name, v in (("cut", (1, 2)), ("dim", (3,)), ("text", (4,)), ("other", (0, 5))):
+            m = np.isin(labels, v).astype(np.uint8)
+            m = cv2.dilate(m, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+            fr[name] = float(m[yi, xi][on_ink].mean())
+        # a point carries several names where the dilated classes touch; the dominant name wins
+        lab = max(fr, key=lambda k: fr[k])
+        if fr["dim"] >= 0.8:
+            lab = "dim"
+        elif 0.35 <= fr["dim"] < 0.8:
+            lab = "split"
+        out["gfx_frac"] = fr
+    elif cov >= 0.6:
+        lab = "nolabels"
+    out["gfx_label"] = lab if cov >= 0.6 else "no_ink"
+    # found: fraction of the line within 1.5 w of a detected, aligned segment
+    cover = np.zeros(len(pts), bool)
+    ang_gt = [math.degrees(math.atan2(v[1] - u[1], v[0] - u[0])) % 180 for u, v in zip(q[:-1], q[1:])]
+    d_gt = np.hypot(*(q[-1] - q[0]))
+    for sg in gr:
+        d = np.subtract(sg.p1, sg.p0)
+        L = float(np.hypot(*d))
+        if L < 1e-6:
+            continue
+        ang = math.degrees(math.atan2(d[1], d[0])) % 180
+        if not any(min(abs(ang - g), 180 - abs(ang - g)) <= 8 for g in ang_gt):
+            continue
+        u_ = d / L
+        rel = pts - np.asarray(sg.p0)
+        along = rel @ u_
+        perp = np.abs(rel @ np.array([-u_[1], u_[0]]))
+        cover |= (perp <= 2.0 * w + 2) & (along >= -w) & (along <= L + w)
+    out["gfx_found"] = float(cover.mean())
+    return out
+
+
+def build_graphics(s: Sample, det: Detections, reads: list, sep_graphics: list[Segment]) -> list[Segment]:
+    """Graphics handed to association at level 3: separator output repaired and completed from the text outwards."""
+    from .dimgraphics import build_graphics as _bg
+    Hs = [r.height for r in reads]
+    H = float(np.median(Hs)) if Hs else 0.016 * det.drawing_size
+    return _bg(s.mask, det, reads, sep_graphics, H)
 
 
 @dataclass
@@ -319,14 +412,18 @@ def candidate_correct(s: Sample, gt_index: int, ra: ReadAnnotation, det: Detecti
 # --------------------------------------------------------------------------- #
 
 
-def score_level(s: Sample, preds: list[Prediction], det: Detections, level: int) -> list[dict]:
+def score_level(s: Sample, preds: list[Prediction], det: Detections, level: int, gr: list[Segment] | None = None,
+                sample: int = 0) -> list[dict]:
     """One record per ground-truth annotation (matched or not) plus one per unmatched prediction."""
     rows = []
     by_gt = {p.gt_index: p for p in preds if p.gt_index is not None}
     for gi, gt in enumerate(s.pattern.annotations):
         if not s.char_polys[gi]:
             continue
-        row = {"level": level, "gt": gi, "kind": gt.kind, "found": gi in by_gt, "text": gt.text}
+        row = {"level": level, "gt": gi, "kind": gt.kind, "found": gi in by_gt, "text": gt.text, "sample": sample}
+        if gr is not None:
+            row.update(graphic_stage(s, det, gr, gi, det.stroke_width))
+            row["feat_detected"] = feature_detected(s, det, gi)
         pr = by_gt.get(gi)
         if pr is not None:
             ra, pt = pr.ra, pr.read.parsed
@@ -337,7 +434,7 @@ def score_level(s: Sample, preds: list[Prediction], det: Detections, level: int)
                 parse_conf=ra.parse_confidence, string_after=pred_norm == gt_norm and pt.kind != "unknown",
                 string_before=pt.argmax_text == gt_norm, changed=pt.context_changed,
                 kind_ok=pt.kind == gt.kind, value_ok=pt.value is not None and abs(pt.value - gt.value) < 1e-6,
-                n_slots=len(pr.read.probs), conflict=ra.conflict is not None, argmax=pt.argmax_text, best_raw=pred_norm)
+                n_slots=len(pr.read.probs), len_h=float(max(np.linalg.norm(np.subtract(pr.read.polygon[1], pr.read.polygon[0])), np.linalg.norm(np.subtract(pr.read.polygon[3], pr.read.polygon[0])))) / max(pr.read.height, 1.0), conflict=ra.conflict is not None, argmax=pt.argmax_text, best_raw=pred_norm)
             row["target_ok"] = bool(ra.status == "ok" and target_correct(s, gi, ra, det))
             row["target_best_ok"] = bool(row["target_ok"] or (ra.status != "ok" and candidate_correct(s, gi, ra, det)))
             row["correct"] = bool(ra.usable and row["kind_ok"] and row["value_ok"] and row["target_ok"])
@@ -361,12 +458,13 @@ def run_sample(rec: CharRecogniser, seed: int, i: int, params: ParseParams = DEF
     s = make_sample(seed, i)
     if s is None:
         return None
+    ink = s.mask > 0
     rows: list[dict] = []
     timing = {}
     if 1 in levels:
         reads = oracle_reads(rec, s, params)
         texts = [r for r in reads if r is not None]
-        ras = associate(texts, s.gt_det, s.gt_graphics)
+        ras = associate(texts, s.gt_det, s.gt_graphics, ink, ROUND2)
         it = iter(zip(texts, ras))
         preds = []
         for gi, r in enumerate(reads):
@@ -374,7 +472,7 @@ def run_sample(rec: CharRecogniser, seed: int, i: int, params: ParseParams = DEF
                 continue
             tr, ra = next(it)
             preds.append(Prediction(ra, tr, gi))
-        rows += score_level(s, preds, s.gt_det, 1)
+        rows += score_level(s, preds, s.gt_det, 1, None, i)
     if 2 in levels or 3 in levels:
         t0 = time.perf_counter()
         det = detect(s.mask, separate=True)
@@ -387,18 +485,20 @@ def run_sample(rec: CharRecogniser, seed: int, i: int, params: ParseParams = DEF
             reads = []
         timing["read"] = time.perf_counter() - t0
         if 2 in levels:
-            ras = associate(reads, s.gt_det, s.gt_graphics)
+            ras = associate(reads, s.gt_det, s.gt_graphics, ink, ROUND2)
             preds = [Prediction(ra, r) for r, ra in zip(reads, ras)]
             match_predictions(s, preds)
-            rows += score_level(s, preds, s.gt_det, 2)
+            rows += score_level(s, preds, s.gt_det, 2, None, i)
         if 3 in levels:
             Hs = [r.height for r in reads]
             Hm = float(np.median(Hs)) if Hs else 0.016 * det.drawing_size
             gr = detected_graphics(det, det.stroke_width, det.drawing_size, Hm)
-            ras = associate(reads, det, gr)
+            if ROUND2:
+                gr = build_graphics(s, det, reads, gr)
+            ras = associate(reads, det, gr, ink, ROUND2)
             preds = [Prediction(ra, r) for r, ra in zip(reads, ras)]
             match_predictions(s, preds)
-            rows += score_level(s, preds, det, 3)
+            rows += score_level(s, preds, det, 3, gr, i)
     return {"rows": rows, "timing": timing}
 
 
@@ -444,6 +544,62 @@ def _chars(rows: list[dict]) -> list[str]:
             continue
         lines.append(f"  '{g}': n={n}  argmax (lookalikes collapsed to {'x' if g == 'x' else '0 vs O kept'}) correct {a / max(n, 1):.3f}  after context {b / max(n, 1):.3f}")
     return lines
+
+
+def stage_breakdown(all_rows: dict[int, list[dict]]) -> list[str]:
+    """Per-stage loss at level 3 for the annotations that need a dimension line (length) or a leader
+    (diameter, radius). Every annotation is counted once, at the first stage that fails."""
+    r3 = [r for r in all_rows.get(3, []) if r.get("gfx_req")]
+    if not r3:
+        return []
+    l2 = {(r["sample"], r["gt"]): r for r in all_rows.get(2, []) if "gt" in r}
+    out = ["=== Where dimension lines and leaders are lost (level 3; synthetic) ===",
+           "annotations needing a graphic (length: its dimension line; diameter/radius: its leader), first failing stage:"]
+    hdr = f"{'':<10}{'n':>5}{'no text':>9}{'no ink':>8}{'as cut':>8}{'as text':>9}{'split':>7}{'other':>7}{'dim, not found':>16}{'found, not used':>17}{'used wrong':>12}{'used right':>12}"
+    out.append(hdr)
+    for kind in ("length", "diameter", "radius", "all"):
+        rr = [r for r in r3 if kind == "all" or r["kind"] == kind]
+        if not rr:
+            continue
+        c = Counter()
+        for r in rr:
+            if not r["found"]:
+                c["no text"] += 1
+            elif r["assoc_status"] == "ok":  # linked by whatever means (graphics, or the nearest rim)
+                c["used right" if r["target_ok"] else "used wrong"] += 1
+            elif r["gfx_label"] == "no_ink":
+                c["no ink"] += 1
+            elif r["gfx_label"] in ("cut", "text", "split", "other", "nolabels"):
+                c["as " + r["gfx_label"] if r["gfx_label"] in ("cut", "text") else r["gfx_label"]] += 1
+            elif r["gfx_found"] < 0.7:
+                c["dim, not found"] += 1
+            else:
+                c["found, not used"] += 1
+        g = c.get
+        out.append(f"{kind:<10}{len(rr):>5}{g('no text', 0):>9}{g('no ink', 0):>8}{g('as cut', 0):>8}{g('as text', 0):>9}{g('split', 0):>7}"
+                   f"{g('other', 0):>7}{g('dim, not found', 0):>16}{g('found, not used', 0):>17}{g('used wrong', 0):>12}{g('used right', 0):>12}")
+    # text found, per graphic status, and the same text with ground-truth graphics (level 2)
+    fnd = [r for r in r3 if r["found"]]
+    gt_ok = sum(1 for r in fnd if l2.get((r["sample"], r["gt"]), {}).get("target_ok"))
+    for kind in ("length", "diameter", "radius"):
+        kr = [r for r in r3 if r["kind"] == kind]
+        if kr:
+            lc = Counter(r["gfx_label"] for r in kr)
+            out.append(f"  separator view of the {'dimension line' if kind == 'length' else 'leader'}s of all {len(kr)} {kind} annotations (text found or not): "
+                       + ", ".join(f"{k} {lc[k]}" for k in ("dim", "cut", "text", "split", "other", "no_ink") if lc[k])
+                       + f"; a detected segment lies along >=70% of the line: {sum(r['gfx_found'] >= 0.7 for r in kr)}")
+    dr = [r for r in fnd if r["kind"] in ("diameter", "radius")]
+    if dr:
+        out.append(f"  diameter/radius texts found: {len(dr)}; their hole/arc detected at all: {sum(bool(r.get('feat_detected')) for r in dr)}; "
+                   f"targeted right: {sum(r['target_ok'] for r in dr)}")
+    out.append(f"text found {len(fnd)}/{len(r3)}; of those target right with ground-truth graphics (level 2) {gt_ok}, "
+               f"with detected graphics (level 3) {sum(1 for r in fnd if r['target_ok'])}")
+    ink = [r for r in fnd if r["gfx_label"] != "no_ink"]
+    out.append(f"  among found texts: line missing from the ink {len(fnd) - len(ink)}; in ink {len(ink)}, of which "
+               f"labelled dim {sum(r['gfx_label'] == 'dim' for r in ink)} (found as a segment >=70%: "
+               f"{sum(r['gfx_label'] == 'dim' and r['gfx_found'] >= 0.7 for r in ink)})")
+    out.append("")
+    return out
 
 
 def summarise(all_rows: dict[int, list[dict]], header: str = "") -> str:
@@ -506,6 +662,7 @@ def summarise(all_rows: dict[int, list[dict]], header: str = "") -> str:
             lines += _chars(found)
         lines.append("")
         summary.append((lvl, n, nf, corr, valued, targeted))
+    lines += stage_breakdown(all_rows)
     lines.append("Summary (synthetic): level | annotations | found | correct | valued | targeted")
     for lvl, n, nf, corr, valued, targeted in summary:
         lines.append(f"  {lvl}  {n:>5}  {nf / max(n, 1):.3f}  {corr / max(n, 1):.3f}  {valued / max(n, 1):.3f}  {targeted / max(n, 1):.3f}")
@@ -518,10 +675,16 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--final-test", action="store_true", help="run a frozen final-test block (milestones only)")
     ap.add_argument("--levels", default="1,2,3")
+    ap.add_argument("--round1", action="store_true", help="switch the WP10 round-2 additions off (before/after runs)")
     ap.add_argument("--out", default=None, help="also write the report here")
     ap.add_argument("--dump", default=None, help="pickle the per-annotation rows here (without probabilities)")
     args = ap.parse_args(argv)
     check_seed(args.seed, args.final_test)
+    global ROUND2
+    ROUND2 = not args.round1
+    if args.round1:  # the round-1 separator as well (extension-line corner rule)
+        from ..ink import separate as _sep
+        _sep.EXT_CORNER_STROKES = 1e9
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     levels = tuple(int(x) for x in args.levels.split(","))

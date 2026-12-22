@@ -39,6 +39,7 @@ WP11, decides).
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -171,6 +172,7 @@ class _Result:
     candidates: list[dict]
     measured_px: float | None = None
     measured_value_px: float | None = None  # diameter / radius measured on the page, px
+    via: str = ""  # "leader" | "rim" (nearest rim, weaker evidence) | ""
 
 
 def _margin_conf(scores: list[float], tol: float, ambiguous_ratio: float = 1.6) -> tuple[float, bool]:
@@ -239,7 +241,80 @@ def _associate_leader(txt: dict, det, graphics, circles: bool) -> _Result:
     if amb:
         return _Result(None, "ambiguous", conf, cands)
     f = feats[ranked[0][1]]
-    return _Result(cands[0]["target"], "ok", conf, cands, None, 2 * f.radius if circles else f.radius)
+    return _Result(cands[0]["target"], "ok", conf, cands, None, 2 * f.radius if circles else f.radius, via="leader")
+
+
+def _corridor_evidence(ink, q: np.ndarray, c: np.ndarray, r: float) -> float | None:
+    """Fraction of the straight way from text point ``q`` to the rim of circle (``c``, ``r``) that is ink."""
+    if ink is None:
+        return None
+    v = q - c
+    n = float(np.linalg.norm(v))
+    if n < 1e-6 or n <= r:
+        return 1.0
+    rim = c + v / n * r
+    steps = max(3, int(np.linalg.norm(q - rim) / 1.5))
+    pts = rim[None] + np.linspace(0.0, 1.0, steps)[:, None] * (q - rim)[None]
+    h, w = ink.shape[:2]
+    hit = 0
+    for x, y in pts:
+        xi, yi = int(round(x)), int(round(y))
+        if 0 <= xi < w and 0 <= yi < h and ink[max(yi - 2, 0):yi + 3, max(xi - 2, 0):xi + 3].any():
+            hit += 1
+    return hit / len(pts)
+
+
+def _nearest_poly_point(poly, c: np.ndarray) -> np.ndarray:
+    poly = [_arr(p) for p in poly]
+    best, bp = 1e18, poly[0]
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        d = b - a
+        L = float(d @ d)
+        t = 0.0 if L < 1e-12 else min(max(float((c - a) @ d) / L, 0.0), 1.0)
+        q = a + t * d
+        dd = float(np.linalg.norm(c - q))
+        if dd < best:
+            best, bp = dd, q
+    return bp
+
+
+def _associate_rim(txt: dict, det, circles: bool, ink) -> _Result:
+    """Callout with no leader to follow: the feature whose rim is nearest to the text. ``ok`` only when
+    that is unambiguous (the only feature in reach, or a clear margin to the next, or ink joins the text
+    to it and to no other); otherwise ``ambiguous`` with the nearest features listed."""
+    poly, H = txt["polygon"], txt["height"]
+    feats = det.holes if circles else det.arcs
+    ct = np.mean(_arr(poly), axis=0)
+    cands = []
+    for i, f in enumerate(feats):
+        c = _arr(f.center)
+        gap = pt_poly_dist(c, poly) - f.radius
+        if gap < -0.5 * H or gap > 4.0 * H:
+            continue
+        if not circles:  # the text must lie on the side of the arc's sweep
+            ang = math.degrees(math.atan2(ct[1] - c[1], ct[0] - c[0])) % 360.0
+            if (ang - f.start_deg) % 360.0 > f.sweep_deg + 30.0:
+                continue
+        q = _nearest_poly_point(poly, c)
+        cands.append((max(gap, 0.0), i, _corridor_evidence(ink, q, c, f.radius)))
+    if not cands:
+        return _Result(None, "unassigned", 0.0, _nearest(det, txt, feats, "hole" if circles else "arc"))
+    cands.sort()
+    t = "hole" if circles else "boundary_arc"
+    lst = [{"target": {"type": t, "index": i}, "score": float(g / H), "evidence": ev} for g, i, ev in cands[:4]]
+    best, rest = cands[0], cands[1:]
+    if best[0] > 2.5 * H:  # too far to be the one the text is next to
+        return _Result(None, "unassigned", 0.0, lst)
+    ev_b = best[2]
+    linked = best[0] <= 1.5 * H or ev_b is None or ev_b >= 0.5
+    margin = (not rest) or rest[0][0] - best[0] >= 1.0 * H
+    sole = ev_b is not None and ev_b >= 0.5 and all((x[2] is not None and x[2] < 0.35) for x in rest)
+    if linked and (margin or sole):
+        conf = 0.7 * float(np.exp(-0.5 * (best[0] / (2.0 * H)) ** 2))
+        f = feats[best[1]]
+        return _Result(lst[0]["target"], "ok", conf, lst, None, 2 * f.radius if circles else f.radius, via="rim")
+    return _Result(None, "ambiguous", 0.3, lst, None, None, via="rim")
 
 
 def _nearest(det, txt, feats, key) -> list[dict]:
@@ -308,7 +383,52 @@ def _find_dim_line(txt: dict, graphics) -> tuple[list[tuple[float, int]], float]
     return out, H
 
 
-def _ray_hits(det, e: np.ndarray, t: np.ndarray, a: np.ndarray, tol_c: float, H: float, s_min: float, s_max: float):
+def _is_graphic(line, graphics, H: float) -> bool:
+    """A detected line that lies (mostly) along a dimension-graphics segment is that graphic, not a feature:
+    dashes of an extension line are routed as a bend line by the classical detector."""
+    l0, l1 = _seg_pts(line)
+    L = float(np.linalg.norm(l1 - l0))
+    if L < 1e-6:
+        return False
+    d = (l1 - l0) / L
+    n = np.array([-d[1], d[0]])
+    tol = max(0.3 * H, 4.0)
+    for g in graphics:
+        g0, g1 = _seg_pts(g)
+        if _adiff(_angle(g1 - g0), _angle(d)) > 6.0:
+            continue
+        if abs(float((g0 - l0) @ n)) > tol or abs(float((g1 - l0) @ n)) > tol:
+            continue
+        lo, hi = sorted([float((g0 - l0) @ d), float((g1 - l0) @ d)])
+        if min(hi, L) - max(lo, 0.0) >= 0.6 * L:
+            return True
+    return False
+
+
+def _continues_edge(line, cut_lines, H: float) -> bool:
+    """A detected bend line that is the straight continuation of a part edge (it starts where an edge
+    ends, on the same line) is the extension line of a dimension, not a bend: a real bend line meets the
+    outline from the side."""
+    l0, l1 = _seg_pts(line)
+    L = float(np.linalg.norm(l1 - l0))
+    if L < 1e-6:
+        return False
+    d = (l1 - l0) / L
+    n = np.array([-d[1], d[0]])
+    tol = max(0.3 * H, 4.0)
+    for c in cut_lines:
+        c0, c1 = _seg_pts(c)
+        if np.linalg.norm(c1 - c0) < 1.0 * H or _adiff(_angle(c1 - c0), _angle(d)) > 6.0:
+            continue
+        if abs(float((c0 - l0) @ n)) > tol or abs(float((c1 - l0) @ n)) > tol:
+            continue
+        lo, hi = sorted([float((c0 - l0) @ d), float((c1 - l0) @ d)])
+        if min(abs(hi - 0.0), abs(lo - L), abs(lo - 0.0), abs(hi - L)) <= 4.0 * H and min(hi, L) - max(lo, 0.0) <= 0.2 * L:
+            return True
+    return False
+
+
+def _ray_hits(det, e: np.ndarray, t: np.ndarray, a: np.ndarray, tol_c: float, H: float, s_min: float, s_max: float, skip_bends=()):
     """Features met by the ray from ``e`` along ``t`` (``a`` is across it): holes whose centre lies on the
     ray, edges and bend lines that continue it. Returns ``[(distance along the ray, kind, index)]``."""
     out = []
@@ -322,6 +442,8 @@ def _ray_hits(det, e: np.ndarray, t: np.ndarray, a: np.ndarray, tol_c: float, H:
         for i, ln in enumerate(lines):
             l0, l1 = _seg_pts(ln)
             if np.linalg.norm(l1 - l0) < 1e-6 or _adiff(_angle(l1 - l0), _angle(t)) > 14.0:
+                continue
+            if kind == "bend" and i in skip_bends:
                 continue
             if abs(float(((l0 + l1) / 2 - e) @ a)) > tol_c:
                 continue
@@ -342,7 +464,7 @@ class _End:
     hits: dict  # direction sign (+1 / -1 along the perpendicular) -> [(distance, kind, index)]
 
 
-def _end_candidates(det, e: np.ndarray, a: np.ndarray, o: np.ndarray, graphics, skip: int, H: float) -> _End:
+def _end_candidates(det, e: np.ndarray, a: np.ndarray, o: np.ndarray, graphics, skip: int, H: float, skip_bends=()) -> _End:
     """Everything that could be the feature at one end ``e`` of a dimension line with axis ``a`` (unit,
     along the line); ``o`` points away from the other end. Which side of the line the part is on is
     decided for the whole dimension (``_associate_length``): a short extension line overshoots the
@@ -368,7 +490,7 @@ def _end_candidates(det, e: np.ndarray, a: np.ndarray, o: np.ndarray, graphics, 
                 lat0, lat1 = sorted([float((l0 - e) @ n), float((l1 - e) @ n)])
                 if -0.4 * H <= s_ <= 2.4 * H and lat0 - 0.5 * H <= 0.0 <= lat1 + 0.5 * H:
                     tip.append((max(s_, 0.0), kind, i))
-    hits = {sg: sorted(_ray_hits(det, e, sg * n, a, tol_c, H, 0.3 * H, 25.0 * H)) for sg in (1, -1)}
+    hits = {sg: sorted(_ray_hits(det, e, sg * n, a, tol_c, H, 0.3 * H, 25.0 * H, skip_bends)) for sg in (1, -1)}
     return _End(e, has_ext, sorted(tip), hits)
 
 
@@ -398,7 +520,7 @@ def _same_line(det, c1, c2, a, tol) -> bool:
     return abs(float((m1 - m2) @ a)) <= 0.5 * tol
 
 
-def _associate_length(txt: dict, det, graphics) -> _Result:
+def _associate_length(txt: dict, det, graphics, round2: bool = False) -> _Result:
     dims, H = _find_dim_line(txt, graphics)
     if not dims:
         return _Result(None, "unassigned", 0.0, [])
@@ -408,7 +530,8 @@ def _associate_length(txt: dict, det, graphics) -> _Result:
     axis = "x" if abs(a[0]) >= abs(a[1]) else "y"
     amb_dim = len(dims) > 1 and dims[1][0] < gap + 0.25 * H and _adiff(_angle(_arr(graphics[dims[1][1]].p1) - _arr(graphics[dims[1][1]].p0)), _angle(a)) > 20
     n = np.array([-a[1], a[0]])
-    ends = [_end_candidates(det, p0, a, -a, graphics, gi, H), _end_candidates(det, p1, a, a, graphics, gi, H)]
+    skip_bends = {i for i, b in enumerate(det.bend_lines) if _is_graphic(b, graphics, H) or _continues_edge(b, det.cut_lines, H)} if round2 else ()
+    ends = [_end_candidates(det, p0, a, -a, graphics, gi, H, skip_bends), _end_candidates(det, p1, a, a, graphics, gi, H, skip_bends)]
 
     def cost(sg: int) -> float:  # how far the nearest hits are on this side of the dimension line
         c = 0.0
@@ -456,27 +579,37 @@ def _bbox(poly) -> tuple[float, float, float, float]:
     return float(p[:, 0].min()), float(p[:, 1].min()), float(p[:, 0].max()), float(p[:, 1].max())
 
 
-def associate(texts, det, graphics) -> list[ReadAnnotation]:
+def associate(texts, det, graphics, ink=None, round2: bool = True) -> list[ReadAnnotation]:
     """Associate parsed texts with detected features.
 
     ``texts``: iterable of objects with ``parsed`` (:class:`ParsedText`), ``polygon`` (4 corners, page
     px), ``height`` (glyph height px) and ``direction`` (reading direction), e.g.
     :class:`sketch2cad.annotate.textread.TextRead`. ``det``: a ``Detections``. ``graphics``: line
     segments (objects with ``p0``, ``p1``) of the dimension graphics.
+
+    ``ink`` (optional, binary page image) and ``round2`` switch on the round-2 additions: a diameter or
+    radius without a leader is linked to the nearest rim when that is unambiguous (``ink`` gives the
+    leader evidence), the written size is checked against the scale of the other dimensions, and a
+    length whose digits disagree with the scale but fit with a decimal point moved is made ambiguous.
+    ``round2=False`` reproduces the round-1 behaviour exactly.
     """
     out: list[ReadAnnotation] = []
-    ratios: list[tuple[int, float]] = []  # (annotation index, measured px per written unit)
+    ratios: list[tuple[int, float, bool]] = []  # (annotation index, measured px per written unit, strong evidence)
+    vias: dict[int, str] = {}
     for t in texts:
         pt: ParsedText = t.parsed
         txt = {"polygon": t.polygon, "height": max(float(t.height), 1.0), "direction": t.direction}
         if pt.status == "unreadable" or pt.kind == "unknown":
             res = _Result(None, "unassigned", 0.0, [])
         elif pt.kind == "length":
-            res = _associate_length(txt, det, graphics)
-        elif pt.kind == "diameter":
-            res = _associate_leader(txt, det, graphics, True)
-        elif pt.kind == "radius":
-            res = _associate_leader(txt, det, graphics, False)
+            res = _associate_length(txt, det, graphics, round2)
+        elif pt.kind in ("diameter", "radius"):
+            circles = pt.kind == "diameter"
+            res = _associate_leader(txt, det, graphics, circles)
+            if round2 and res.status == "unassigned":
+                rim = _associate_rim(txt, det, circles, ink)
+                if rim.status != "unassigned" or not res.candidates:
+                    res = rim
         elif pt.kind == "bend_note":
             res = _associate_bend(txt, det)
         elif pt.kind == "thickness":
@@ -493,16 +626,17 @@ def associate(texts, det, graphics) -> list[ReadAnnotation]:
             parse_status=pt.status, parse_confidence=pt.confidence, assoc_confidence=res.conf, count=pt.count,
             extra=pt.extra, candidates=res.candidates, alternatives=alts,
             polygon=[list(map(float, p)) for p in t.polygon], measured_px=res.measured_px)
+        if res.via:
+            vias[len(out)] = res.via
+            ra.extra = {**ra.extra, "via": res.via}
         if ra.usable and pt.value and pt.value > 0:
             if pt.kind == "length" and res.measured_px:
-                ratios.append((len(out), res.measured_px / pt.value))
-            elif pt.kind == "diameter" and res.measured_value_px:
-                ratios.append((len(out), res.measured_value_px / pt.value))
-            elif pt.kind == "radius" and res.measured_value_px:
-                ratios.append((len(out), res.measured_value_px / pt.value))
+                ratios.append((len(out), res.measured_px / pt.value, True))
+            elif pt.kind in ("diameter", "radius") and res.measured_value_px:
+                ratios.append((len(out), res.measured_value_px / pt.value, res.via != "rim"))
         out.append(ra)
-    for k, r in ratios:  # conflicts, with the scale from the *other* dimensions
-        others = [x for j, x in ratios if j != k]
+    for k, r, _ in ratios:  # conflicts, with the scale from the *other* dimensions
+        others = [x for j, x, strong in ratios if j != k and strong]
         if len(others) < 2:
             continue
         s = float(np.median(others))
@@ -512,4 +646,105 @@ def associate(texts, det, graphics) -> list[ReadAnnotation]:
         if s > 0 and abs(measured - expected_px) > CONFLICT_TOL * expected_px:
             ra.conflict = {"measured_px": float(measured), "expected_px": float(expected_px), "px_per_unit": s,
                            "deviation": float(abs(measured - expected_px) / expected_px)}
+    if round2:
+        _scale_checks(out, det, ratios, texts)
+        from . import calibrate
+
+        for ra in out:  # the raw product is kept; ``confidence`` becomes a calibrated probability of being fully right
+            if ra.parse_status != "unreadable":
+                ra.extra = {**ra.extra, "raw_confidence": float(ra.confidence)}
+                ra.confidence = calibrate.apply(ra.confidence)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Checks against the scale of the other dimensions (round 2)
+# --------------------------------------------------------------------------- #
+
+SIZE_TOL = 0.15  # a hole or arc matches a written size when its measured size is within this of the scale prediction
+DECIMAL_TOL = 0.10  # a decimal variant of a length fits the scale when within this
+
+
+def _scale_from(ratios, skip: int | None) -> float | None:
+    vals = [x for j, x, strong in ratios if j != skip and strong]
+    return float(np.median(vals)) if len(vals) >= 2 else None
+
+
+def _decimal_variants(text: str) -> list[str]:
+    """The number with its decimal point removed, or put in at each position (only grammar-valid numbers)."""
+    from .parse import classify
+
+    base = text.replace(" ", "")
+    if not re.fullmatch(r"[0-9.]+", base):
+        return []
+    digits = base.replace(".", "")
+    out = []
+    for k in range(1, len(digits) + 1):
+        cand = digits[:k] + ("." + digits[k:] if k < len(digits) else "")
+        if cand != base and classify(cand) == "length":
+            out.append(cand)
+    return out
+
+
+def _scale_checks(out: list[ReadAnnotation], det, ratios, texts) -> None:
+    for k, ra in enumerate(out):
+        s = _scale_from(ratios, k)
+        if s is None or s <= 0:
+            continue
+        if ra.kind == "length" and ra.parse_status == "ok" and ra.status == "ok" and ra.measured_px and ra.value:
+            if abs(ra.measured_px - ra.value * s) <= CONFLICT_TOL * ra.value * s:
+                continue
+            fits = []
+            for v in _decimal_variants(ra.text):
+                val = float(v)
+                if abs(ra.measured_px - val * s) <= DECIMAL_TOL * val * s:
+                    fits.append((abs(ra.measured_px - val * s) / (val * s), v))
+            if len(fits) >= 1:
+                fits.sort()
+                if len(fits) > 1 and fits[1][0] < 2.0 * fits[0][0] + 0.02:
+                    continue  # two variants fit about equally: nothing to offer
+                _demote_decimal(ra, fits[0][1])
+        elif ra.kind in ("diameter", "radius") and ra.parse_status == "ok" and ra.value and ra.candidates:
+            via = ra.extra.get("via")
+            if via == "leader":
+                continue
+            feats = det.holes if ra.kind == "diameter" else det.arcs
+            fits = []
+            for c in ra.candidates:
+                t = c["target"]
+                if t.get("type") not in ("hole", "boundary_arc"):
+                    continue
+                f = feats[t["index"]]
+                size = 2 * f.radius if ra.kind == "diameter" else f.radius
+                if abs(size - ra.value * s) <= SIZE_TOL * ra.value * s:
+                    fits.append(c)
+            if ra.status == "ok":
+                chosen = ra.target
+                if chosen is not None and not any(c["target"] == chosen for c in fits) and fits:
+                    ra.status, ra.target = "ambiguous", None  # the written size fits another feature, not this one
+                    ra.assoc_confidence = min(ra.assoc_confidence, 0.3)
+                    ra.confidence = ra.parse_confidence * ra.assoc_confidence
+                    ra.extra = {**ra.extra, "size_disagrees": True}
+            elif ra.status == "ambiguous" and len(fits) == 1 and fits[0].get("score", 9.9) <= 3.0:
+                ra.status, ra.target = "ok", fits[0]["target"]
+                ra.assoc_confidence = 0.55
+                ra.confidence = ra.parse_confidence * ra.assoc_confidence
+                ra.extra = {**ra.extra, "via": "rim+size"}
+
+
+def _demote_decimal(ra: ReadAnnotation, variant: str) -> None:
+    """The written digits disagree with the scale and one decimal-point placement agrees: the reading
+    becomes ambiguous (never silently corrected), the variant is listed."""
+    from .parse import canonical_text, classify, interpret
+
+    orig = ra.text.replace(" ", "")
+    first = Reading(ra.text, ra.kind, float(orig), None, {}, ra.parse_confidence * 0.5, orig).to_dict()
+    kind = classify(variant)
+    value, count, extra = interpret(variant, kind)
+    alt = Reading(canonical_text(variant, kind), kind, value, count, extra, ra.parse_confidence * 0.5, variant).to_dict()
+    ra.alternatives = [first, alt] + [a for a in ra.alternatives if a.get("value") not in (first["value"], value)]
+    ra.value = None
+    ra.parse_status = "ambiguous"
+    ra.parse_confidence = min(ra.parse_confidence, 0.35)
+    ra.confidence = ra.parse_confidence * ra.assoc_confidence
+    ra.extra = {**ra.extra, "decimal_suspect": variant}

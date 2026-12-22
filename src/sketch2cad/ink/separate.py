@@ -656,6 +656,8 @@ OWN_LO, OWN_HI, OWN_P = 0.08, 0.92, 1.5  # a word is beside a line when it is wi
 BRIDGE_W, MIN_COVER = 1.2, 0.8  # line finding: bridge pen dropouts up to BRIDGE_W stroke widths; a line needs MIN_COVER ink along it
 MERGE_MIN_LEN, MERGE_GAP = 1.5, 8.0  # collinear long segments with a gap of up to MERGE_GAP glyph heights are one line
 CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most this many glyph heights
+EXT_CORNER_RUN = 0.3  # an extension line ends where ink stands beside it for this many glyph heights
+EXT_CORNER_STROKES = 0.6  # ... or this many stroke widths, whichever is less (a part edge meeting the line is only a stroke wide; round 1: 1e9)
 NOTE_MIN_WORDS, NOTE_MIN_GLYPHS = 1, 3  # text-only acceptance: at least this many clean words of at least this many glyphs
 
 
@@ -1053,7 +1055,7 @@ def _split_ext(t: Seg, d: Seg, ts: float, segs: list[Seg], H: float, w: float, s
             if side_ink[y, x].any():
                 hit = True
         run = run + 1 if hit else 0
-        if run * step >= 0.3 * H:
+        if run * step >= min(EXT_CORNER_RUN * H, EXT_CORNER_STROKES * max(t.thick, w)):
             cut_at = a + (run - 1) * step * (1 if near_far == 0 else -1) * -1 if False else a
             break
     if cut_at is None:

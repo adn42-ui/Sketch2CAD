@@ -212,3 +212,18 @@ def test_no_annotations_changes_nothing_on_synthetic_drawings():
         a, b = detect(m, separate=True), detect(m, separate=False)
         for f in ("holes", "slots", "bend_lines", "cut_lines", "arcs"):
             assert getattr(a, f) == getattr(b, f), f
+
+
+def test_extension_line_ends_at_a_corner_only_a_stroke_wide():
+    """An extension line that goes on as a part edge is cut where the part's corner is, even when the edge that
+    meets it is only a thin stroke (a few pixels), far less than 0.3 glyph heights."""
+    from sketch2cad.ink import separate as sep
+
+    side = np.zeros((600, 900), np.uint8)
+    cv2.line(side, (200, 250), (700, 250), 1, 3)  # the part's top edge meets the line at y = 250
+    t = sep.Seg(np.array([200.0, 100.0]), np.array([200.0, 500.0]), 3.0)
+    d = sep.Seg(np.array([200.0, 110.0]), np.array([700.0, 110.0]), 3.0)
+    ts = float(np.dot(np.array([200.0, 110.0]) - t.p0, t.d))
+    rest = sep._split_ext(t, d, ts, [t, d], 37.0, 4.0, side)
+    assert rest is not None and abs(rest.p0[1] - 250) < 6 and rest.length > 200  # the part edge below the corner
+    assert abs(t.p1[1] - 250) < 6  # the extension line keeps only the part above it
