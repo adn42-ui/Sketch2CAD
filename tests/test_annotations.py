@@ -18,7 +18,7 @@ from sketch2cad.handwriting import CHARSET, layout_text, sample_hand
 from sketch2cad.render import make_render_info
 from sketch2cad.sketchify import SketchStyle, sketchify
 from sketch2cad.synthetic import GeneratorConfig, generate_pattern
-from sketch2cad.synthetic.annotate import (ANN_CLEAR, Shape, annotation_shapes, min_distance, shape_distance)
+from sketch2cad.synthetic.annotate import (ANN_CLEAR, PART_LINE_CLEAR, PART_TEXT_CLEAR, Shape, annotation_shapes, min_distance, shape_distance)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 EXAMPLE = Path(__file__).parent.parent / "docs" / "examples" / "bracket_example.json"
@@ -165,7 +165,8 @@ def test_no_annotation_stroke_crosses_part_geometry(patterns):
         p0, p1 = np.vstack([q[:-1] for q in polys]), np.vstack([q[1:] for q in polys])
         for a in p.annotations:
             for s in annotation_shapes(a, for_part=True):
-                assert min_distance(s.a0, s.a1, p0, p1) > 0.5, (a.text, a.target)
+                need = PART_TEXT_CLEAR if s.poly is not None else PART_LINE_CLEAR
+                assert min_distance(s.a0, s.a1, p0, p1) >= need - 1e-9, (a.text, a.target)
             # Leaders reach exactly their target.
             if a.leader is not None:
                 n_leaders += 1
@@ -180,7 +181,7 @@ def test_no_annotation_stroke_crosses_part_geometry(patterns):
             for e in a.ext_lines:
                 n_ext += 1
                 e = np.array(e)
-                assert min_distance(e[:-1], e[1:], p0, p1) >= 0.79
+                assert min_distance(e[:-1], e[1:], p0, p1) >= 1.19
     assert n_leaders > 100 and n_ext > 400
 
 
@@ -443,3 +444,47 @@ def test_presets_and_cli_flag(tmp_path):
     main(["--n", "2", "--out", str(tmp_path / "plain"), "--seed", "4"])
     assert not any(FlatPattern.from_json(f).annotations
                    for f in (tmp_path / "plain").glob("flat_*.json") if not f.name.endswith(".render.json"))
+
+
+# --------------------------------------------------------------------------- #
+# Ink contact between annotations and part geometry
+# --------------------------------------------------------------------------- #
+
+
+def contact_fraction(n: int = 40) -> tuple[float, int]:
+    """Fraction of annotation-class ink pixels (labels 3, 4) whose 3x3 neighbourhood holds cut or bend ink
+    (labels 1, 2), ignoring pixels within 1.5 mm of a leader tip or an extension-line start."""
+    touching = total = 0
+    for i in range(n):
+        p, info, img, style, ink, labels = _render(i)
+        ann_px = (labels == 3) | (labels == 4)
+        part = cv2.dilate(((labels == 1) | (labels == 2)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        exempt = np.zeros(labels.shape, np.uint8)
+        r = int(round(1.5 * info.px_per_mm))
+        for a in p.annotations:
+            pts = [a.leader[-1]] if a.leader else []
+            pts += [e[0] for e in a.ext_lines]
+            for x, y in pts:
+                u, v = info.to_px(type("P", (), {"x": x, "y": y})())
+                cv2.circle(exempt, (int(round(u)), int(round(v))), r, 1, -1)
+        bad = ann_px & part & (exempt == 0)
+        touching += int(bad.sum())
+        total += int(ann_px.sum())
+    return touching / total, total
+
+
+def test_bend_notes_on_dense_drawings():
+    cfg = GeneratorConfig.annotated(annotation_density=(0.5, 1.0))
+    bends = noted = 0
+    for i in range(60):
+        p = generate_pattern(np.random.default_rng([900, i]), cfg)
+        for k, _ in enumerate(p.bends):
+            bends += 1
+            noted += any(a.kind == "bend_note" and a.target["index"] == k for a in p.annotations)
+    assert bends > 40 and noted / bends >= 0.9, (noted, bends)
+
+
+def test_annotation_ink_does_not_touch_part_ink():
+    frac, total = contact_fraction(40)
+    assert total > 10000
+    assert frac < 0.005, frac

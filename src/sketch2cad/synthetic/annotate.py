@@ -4,10 +4,11 @@ Method. Annotations are placed greedily, most important first, each one tried
 at several candidate positions until it passes three tests:
 
 1. **Clear of the part.** Every annotation stroke (text box, dimension line,
-   extension lines, leader, arrowheads) stays at least ``PART_CLEAR`` mm from
-   boundary, cutouts, holes and bend lines. The only exception is a leader's
-   last millimetre and its arrowhead, which end *on* their target. Extension
-   lines start a small gap from the part (1.5 mm, or more where a fillet curves
+   extension lines, leader, arrowheads) stays at least ``PART_LINE_CLEAR`` mm (``PART_TEXT_CLEAR`` for text boxes) from
+   boundary, cutouts, holes and bend lines. These are centre-line distances that include
+   the half pen widths, so a visible gap remains between the inked edges. Exceptions: a
+   leader's end and arrowhead, which end *on* their target, and the first 2 mm of an
+   extension line. Extension lines start a small gap from the part (1.5 mm, or more where a fillet curves
    away), as drafting convention asks, and dimension lines never touch it.
 2. **Clear of other annotations** (``ANN_CLEAR`` mm between any two strokes or
    text boxes).
@@ -41,11 +42,21 @@ from ..annotations import Annotation, CharBox, boundary_vertices, format_number,
 from ..geometry import Arc, FlatPattern, Line, Point, segment_pairs_touch
 from ..handwriting import layout_text, sample_hand
 
-PART_CLEAR = 0.8  # mm, any annotation stroke to part geometry
-ANN_CLEAR = 1.0  # mm, between annotations
+# Clearances are between ink *edges*, so they add the half stroke widths to a visible gap. Placement happens
+# before a pen is chosen, so it assumes the widest pens: part outline 1.5 mm (marker at full pressure) and
+# annotation strokes 1.2 mm (the thinner annotation pen at the same pressure).
+PART_PEN_MM = 1.5
+ANN_PEN_MM = 1.2
+_HALF_WIDTHS = 0.5 * (PART_PEN_MM + ANN_PEN_MM)
+PART_LINE_CLEAR = 1.0 + _HALF_WIDTHS  # mm, annotation line work to part geometry (centre line to centre line)
+PART_TEXT_CLEAR = 1.5 + _HALF_WIDTHS  # mm, text box to part geometry
+ANN_CLEAR = 1.0 + ANN_PEN_MM  # mm, between any two annotations
+EXT_TRIM = 2.0  # the first 2 mm of an extension line (its start gap) is exempt from the part clearance
+LEADER_TRIM = 2.5  # likewise the last 2.5 mm of a leader, which ends on its target
+EXT_START_CLEAR = 1.2  # but an extension line still starts at least this far from the part
 EXT_GAPS = (1.5, 2.5, 4.0, 6.0, 9.0)  # extension line start gap from the part, mm
 EXT_OVER = 1.8  # extension lines run this far past the dimension line
-TIP_GAP = 1.8  # inside dimensions stop this far from the edge they measure to
+TIP_GAP = 3.6  # inside dimensions stop this far from the edge they measure to
 TEXT_GAP = 0.9  # text rect to dimension line
 
 
@@ -127,21 +138,30 @@ def shape_distance(s: Shape, t: Shape) -> float:
 def annotation_shapes(ann: Annotation, for_part: bool = False) -> list[Shape]:
     """Strokes of an annotation as shapes.
 
-    With ``for_part`` the strokes that legitimately end on the part (the last
-    millimetre of a leader, and its arrowhead) are left out or trimmed.
+    With ``for_part`` the strokes that legitimately start or end at the part are left out or
+    trimmed: the last ``LEADER_TRIM`` mm of a leader with its arrowhead, and the first
+    ``EXT_TRIM`` mm of each extension line.
     """
     shapes: list[Shape] = []
     if ann.dim_line is not None:
         shapes.append(Shape.line(ann.dim_line))
-    shapes += [Shape.line(e) for e in ann.ext_lines]
+    for e in ann.ext_lines:
+        e = np.array(e, float)
+        if for_part:
+            d = e[1] - e[0]
+            length = float(np.linalg.norm(d))
+            if length <= EXT_TRIM + 0.5:
+                continue
+            e = np.array([e[0] + d / length * EXT_TRIM, e[1]])
+        shapes.append(Shape.line(e))
     if ann.leader is not None:
         pts = np.array(ann.leader, float)
         if for_part and len(pts) >= 2:
             d = pts[-1] - pts[-2]
             length = float(np.linalg.norm(d))
             pts = pts.copy()
-            if length > 1.5:
-                pts[-1] = pts[-1] - d / length * 1.0
+            if length > LEADER_TRIM + 0.5:
+                pts[-1] = pts[-1] - d / length * LEADER_TRIM
             else:
                 pts = pts[:-1]
         if len(pts) >= 2:
@@ -216,7 +236,7 @@ class _Ctx:
                 & (np.minimum(self.part0[:, 1], self.part1[:, 1]) <= hi[1] + margin))
         return self.part0[keep], self.part1[keep]
 
-    def clear_line(self, pts, margin: float = PART_CLEAR) -> bool:
+    def clear_line(self, pts, margin: float = PART_LINE_CLEAR) -> bool:
         pts = np.asarray(pts, float)
         q0, q1 = self.part_near(pts.min(axis=0), pts.max(axis=0), margin)
         return min_distance(pts[:-1], pts[1:], q0, q1) >= margin
@@ -230,10 +250,11 @@ class _Ctx:
 
     def fits(self, ann: Annotation) -> bool:
         for s in annotation_shapes(ann, for_part=True):
-            q0, q1 = self.part_near(s.verts.min(axis=0), s.verts.max(axis=0), PART_CLEAR)
+            margin = PART_TEXT_CLEAR if s.poly is not None else PART_LINE_CLEAR
+            q0, q1 = self.part_near(s.verts.min(axis=0), s.verts.max(axis=0), margin)
             if len(q0) == 0:
                 continue
-            if shape_distance(s, Shape(q0, q1, np.vstack([q0, q1]))) < PART_CLEAR:
+            if shape_distance(s, Shape(q0, q1, np.vstack([q0, q1]))) < margin:
                 return False
         if self._text_in_void(ann):
             return False
@@ -337,7 +358,9 @@ def _dim_geometry(ctx: _Ctx, axis: str, fa: Feat, fb: Feat, d_pos: float):
             if (end - start) * dv < 1.0:
                 return None
             line = [_world(axis, f.coord, start), _world(axis, f.coord, end)]
-            if ctx.clear_line(line):
+            d_ext = np.array(line[1]) - np.array(line[0])
+            cut = np.array(line[0]) + d_ext / (np.linalg.norm(d_ext) or 1.0) * min(EXT_TRIM, 0.5 * np.linalg.norm(d_ext))
+            if (ctx.clear_line([line[0], line[0]], EXT_START_CLEAR) and ctx.clear_line([cut.tolist(), line[1]])):
                 exts.append(line)
                 ends.append(f.coord)
                 break
@@ -471,7 +494,7 @@ def _hole_position_dims(ctx: _Ctx, count: int) -> None:
             if not edges:
                 continue
             d_pos = []
-            for k in (3.0, 4.5, 6.5):
+            for k in (4.0, 5.5, 7.5):
                 sides = [1.0, -1.0]
                 ctx.rng.shuffle(sides)
                 d_pos += [hole.mid + s * (hole.r + k) for s in sides]
@@ -583,8 +606,10 @@ def _fillet_callouts(ctx: _Ctx) -> None:
 
 
 def _bend_notes(ctx: _Ctx) -> None:
+    """A note beside each bend line. From density 0.5 up every bend gets one wherever any free spot
+    exists: both sides of the line, many positions along it, and a few distances from it."""
     for i, b in enumerate(ctx.p.bends):
-        if not ctx.chance(0.2):
+        if ctx.d < 0.5 and not ctx.chance(0.2):
             continue
         with_r = bool(ctx.rng.random() < 0.3)
         text = f"{'UP' if b.direction == 'up' else 'DN'} {format_number(b.angle)}°"
@@ -598,18 +623,22 @@ def _bend_notes(ctx: _Ctx) -> None:
         height = ctx.text_height()
         hand = ctx.new_hand()
         ex, ey = ctx.half_extents(text, height, rot, hand)
-        off = (ey if horizontal else ex) + 1.8
-        placed = False
-        for t in (0.5, 0.3, 0.7, 0.15, 0.85):
-            for side in ctx.rng.permutation([1.0, -1.0]):
-                p = np.array([b.start.x + dx * t, b.start.y + dy * t])
-                n = np.array([0.0, side]) if horizontal else np.array([side, 0.0])
-                ann = ctx.make("bend_note", text, b.angle, {"type": "bend", "index": i},
-                               (p + n * off).tolist(), rot, height, hand, extra=extra)
-                if ctx.commit(ann):
-                    placed = True
+        base = (ey if horizontal else ex) + PART_TEXT_CLEAR + 0.4
+        ts = [0.5, 0.3, 0.7, 0.15, 0.85, 0.4, 0.6, 0.22, 0.78, 0.08, 0.92]
+        done = False
+        for extra_off in (0.0, 2.5, 5.0):
+            for t in ts:
+                for side in ctx.rng.permutation([1.0, -1.0]):
+                    p = np.array([b.start.x + dx * t, b.start.y + dy * t])
+                    n = np.array([0.0, side]) if horizontal else np.array([side, 0.0])
+                    ann = ctx.make("bend_note", text, b.angle, {"type": "bend", "index": i},
+                                   (p + n * (base + extra_off)).tolist(), rot, height, hand, extra=extra)
+                    if ctx.commit(ann):
+                        done = True
+                        break
+                if done:
                     break
-            if placed:
+            if done:
                 break
 
 
@@ -651,6 +680,8 @@ def annotate_pattern(pattern: FlatPattern, rng: np.random.Generator, cfg=None) -
             _step_dims(ctx, 1 + int(ctx.rng.integers(0, 3)) * (ctx.d > 0.6))
         if ctx.chance(0.5):
             _chamfer_dims(ctx, 1)
+    if pattern.bends and ctx.d >= 0.5:
+        _bend_notes(ctx)  # first, so nothing else takes the room beside the bend lines
     if n_holes and ctx.chance(0.3):
         _hole_position_dims(ctx, 1 + int(ctx.d * n_holes * ctx.rng.uniform(0.2, 0.9)))
     if n_holes > 1 and ctx.chance(0.6):
@@ -660,7 +691,7 @@ def annotate_pattern(pattern: FlatPattern, rng: np.random.Generator, cfg=None) -
     if n_holes:
         _diameter_callouts(ctx)
     _fillet_callouts(ctx)
-    if pattern.bends:
+    if pattern.bends and ctx.d < 0.5:
         _bend_notes(ctx)
     if ctx.chance(0.5) and ctx.rng.random() < float(getattr(cfg, "annotation_thickness_prob", 0.5)):
         _thickness_note(ctx)
