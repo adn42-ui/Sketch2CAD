@@ -83,5 +83,5 @@ class InkClasses:
         return np.isin(self.labels, classes)
 
     def part_ink(self) -> np.ndarray:
-        """uint8 mask (1 = ink) of what detection should see: cut, bend and other."""
-        return self.mask(CUT, BEND, OTHER).astype(np.uint8)
+        """uint8 mask (1 = ink) of what detection should see: cut and bend ink (stray marks, class 5, are dropped)."""
+        return self.mask(CUT, BEND).astype(np.uint8)

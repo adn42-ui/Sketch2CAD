@@ -40,7 +40,7 @@ from skimage.morphology import skeletonize
 from ..primitives import angular_coverage, fit_circle
 from .classes import CUT, DIMENSION, TEXT, InkClasses, TextBox
 
-ANGLE_STEP = 4.0  # degrees between the directional openings
+ANGLE_STEP = 6.0  # degrees between the directional openings
 DEBUG: dict = {}
 
 
@@ -167,25 +167,40 @@ def _circle3(a, b, c):
 
 
 def classify_rings(comps: list[Comp], w: float, size: float, H: float) -> None:
-    """Set ``c.hole`` (and ``c.ring``) on every component that contains a round ring."""
+    """Set ``c.hole`` and ``c.ring`` on every component that contains a round ring (cheap shape
+    prefilters first: a ring is not far from round, or is round with a tail)."""
     rng = np.random.default_rng(0)
     for c in comps:
         c.ring = None
-        if c.n >= 12 and c.long >= 0.6 * H and (c.x1 - c.x0 + c.y1 - c.y0) <= 0.4 * size:
-            c.ring = ring_test(c, w, size, H, rng)
-            c.hole = c.ring is not None
+        if c.n < 12 or c.long < 0.6 * H or (c.x1 - c.x0 + c.y1 - c.y0) > 0.4 * size:
+            continue
+        if c.short < 0.4 * H or c.long > 8.0 * c.short:
+            continue
+        c.ring = ring_test(c, w, size, H, rng)
+        c.hole = c.ring is not None
 
 
-def _chars_of(comps: list[Comp], H: float, w: float) -> list[int]:
-    return [i for i, c in enumerate(comps)
-            if (not c.hole) and ((0.28 * H <= c.long <= 1.6 * H and c.short >= 0.5 * w)
-                                 or (1.6 * H < c.long <= 4.5 * H and c.short >= 0.42 * H and c.n >= 0.18 * c.long * c.short))]
+GLYPH_MIN, GLYPH_MAX = 0.0075, 0.045  # glyph height range, relative to the drawing size
 
 
-def _group_words(comps: list[Comp], H: float, w: float, size: float, gap_factor: float = 0.9):
-    """Group glyph-sized components into words (rows). Returns ``(words, leftovers)``: each word is a
-    list of component indices; ``leftovers`` are glyph-sized components that are in no word."""
-    cand = _chars_of(comps, H, w)
+def _chars_of(comps: list[Comp], w: float, size: float) -> list[int]:
+    lo, hi = GLYPH_MIN * size, GLYPH_MAX * size
+    out = []
+    for i, c in enumerate(comps):
+        if c.hole or c.short < 0.5 * w:
+            continue
+        if lo <= c.long <= 1.7 * hi / 1.6 and c.long <= hi:
+            out.append(i)
+        elif hi < c.long <= 3.0 * hi and c.short >= lo * 0.5 and c.long <= 4.5 * c.short + 1 and c.short <= hi:
+            out.append(i)  # a blob of touching glyphs
+    return out
+
+
+def _group_words(comps: list[Comp], w: float, size: float):
+    """Group glyph-sized components into words (rows) without knowing the glyph height: neighbours of
+    similar size that sit close together link up, and a link set that forms a straight row is a word.
+    Returns ``(words, leftovers)``; each word is a list of component indices."""
+    cand = _chars_of(comps, w, size)
     if not cand:
         return [], []
     n = len(cand)
@@ -193,12 +208,13 @@ def _group_words(comps: list[Comp], H: float, w: float, size: float, gap_factor:
     by0 = np.array([comps[i].y0 for i in cand], float)
     bx1 = np.array([comps[i].x1 for i in cand], float)
     by1 = np.array([comps[i].y1 for i in cand], float)
-    hh = np.array([min(comps[i].long, 1.6 * H) for i in cand])
+    hh = np.array([comps[i].long if comps[i].long <= GLYPH_MAX * size else comps[i].short for i in cand])
     gx = np.maximum(0, np.maximum(bx0[:, None], bx0[None]) - np.minimum(bx1[:, None], bx1[None]))
     gy = np.maximum(0, np.maximum(by0[:, None], by0[None]) - np.minimum(by1[:, None], by1[None]))
     gap = np.hypot(gx, gy)
-    ratio = np.minimum(hh[:, None], hh[None]) / np.maximum(hh[:, None], hh[None])
-    link = (gap <= gap_factor * H) & (ratio >= 0.4)
+    mx = np.maximum(hh[:, None], hh[None])
+    ratio = np.minimum(hh[:, None], hh[None]) / mx
+    link = (gap <= 0.85 * mx) & (ratio >= 0.55)
     parent = list(range(n))
 
     def find(a):
@@ -217,52 +233,95 @@ def _group_words(comps: list[Comp], H: float, w: float, size: float, gap_factor:
         if len(g) < 2:
             c = comps[g[0]]
             # a blob of touching glyphs (wider than tall) is a word on its own
-            if 1.2 * H <= c.long <= 4.5 * H and c.long >= 1.75 * c.short and 0.4 * H <= c.short <= 1.5 * H:
+            if (c.long >= 1.75 * c.short and max(2.2 * w, 0.0075 * size * 0.6) <= c.short <= GLYPH_MAX * size
+                    and c.long <= 5.0 * c.short and not _is_arc(c, w) and not _has_loop(c, w)):
                 words.append(g)
-                in_word.update(g)
+                in_word.add(g[0])
             continue
-        for row in _split_rows(comps, g, H):
-            if _valid_row(comps, row, H, w):
+        for row in _split_rows(comps, g):
+            if _valid_row(comps, row, w):
                 words.append(row)
                 in_word.update(row)
     left = [i for i in cand if i not in in_word]
     return words, left
 
 
-def _split_rows(comps: list[Comp], g: list[int], H: float) -> list[list[int]]:
+def _has_loop(c: Comp, w: float) -> bool:
+    """Does the component enclose a clear region (a cutout, a slot): something no glyph does?"""
+    m, x0, y0 = _crop_mask(c, pad=1)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((1 - m).astype(np.uint8), connectivity=4)
+    for k in range(1, n):
+        x, y, wd, ht, area = st[k]
+        if x == 0 or y == 0 or x + wd >= m.shape[1] or y + ht >= m.shape[0]:
+            continue  # touches the border: background, not enclosed
+        if min(wd, ht) > 2.5 * w and area > 0.08 * m.shape[0] * m.shape[1]:
+            return True
+    return False
+
+
+def _is_arc(c: Comp, w: float) -> bool:
+    """A single smooth circular arc (a slot cap, a fillet): not a glyph blob."""
+    m, x0, y0 = _crop_mask(c)
+    sk = np.nonzero(skeletonize(m > 0))
+    pts = np.column_stack([sk[1], sk[0]]).astype(float)
+    if len(pts) < 8:
+        return False
+    cx, cy, r, rms = fit_circle(pts)
+    return r < 4.0 * c.long and rms <= 0.08 * r + 0.3 * w and angular_coverage(pts, cx, cy) >= 0.25
+
+
+def _glyph_h(comps: list[Comp], g: list[int]) -> float:
+    """Glyph height of a word: the long side of its glyphs (a blob of touching glyphs: its short side)."""
+    if len(g) == 1:
+        return float(comps[g[0]].short)
+    return float(np.median([comps[i].long for i in g]))
+
+
+def _height_from_words(comps: list[Comp], words: list[list[int]], default: float) -> float:
+    """Glyph height as the mode of the member sizes of all words (letters agree, noise does not)."""
+    v = np.array([comps[i].long for g in words if len(g) >= 2 for i in g] +
+                 [comps[g[0]].short for g in words if len(g) == 1], float)
+    if len(v) < 2:
+        return float(v[0]) if len(v) == 1 else default
+    grid = np.exp(np.linspace(np.log(v.min() * 0.9), np.log(v.max() * 1.1), 80))
+    dens = np.exp(-0.5 * ((np.log(grid)[:, None] - np.log(v)[None]) / 0.1) ** 2).sum(axis=1)
+    peak = grid[int(np.argmax(dens))]
+    near = v[(v > 0.8 * peak) & (v < 1.25 * peak)]
+    return float(np.median(near)) if len(near) else float(peak)
+
+
+def _split_rows(comps: list[Comp], g: list[int]) -> list[list[int]]:
     """Cut a group of linked glyphs into straight rows (several text lines can touch each other)."""
     rest = list(g)
     rows = []
     ctr = {i: comps[i].center for i in g}
+    hl = {i: comps[i].long for i in g}
     while len(rest) >= 2:
         best: list[int] = []
         for a_i in range(len(rest)):
             for b_i in range(a_i + 1, len(rest)):
-                p, q = ctr[rest[a_i]], ctr[rest[b_i]]
+                ia, ib = rest[a_i], rest[b_i]
+                p, q = ctr[ia], ctr[ib]
                 dd = q - p
                 nd = np.linalg.norm(dd)
+                H = max(hl[ia], hl[ib])
                 if nd < 1e-6 or nd > 2.2 * H:
                     continue
                 d = dd / nd
                 nrm = np.array([-d[1], d[0]])
                 inl = [i for i in rest if abs((ctr[i] - p) @ nrm) <= 0.42 * H]
-                # keep the chain that is connected through spacings <= 1.8 H, containing p and q
                 inl.sort(key=lambda i: (ctr[i] - p) @ d)
-                chain, ok = [], False
-                run = [inl[0]]
-                runs = []
+                runs, run = [], [inl[0]]
                 for i in inl[1:]:
-                    if np.linalg.norm(ctr[i] - ctr[run[-1]]) <= 1.8 * H:
+                    if np.linalg.norm(ctr[i] - ctr[run[-1]]) <= 1.8 * max(hl[i], hl[run[-1]]):
                         run.append(i)
                     else:
                         runs.append(run)
                         run = [i]
                 runs.append(run)
                 for r in runs:
-                    if rest[a_i] in r and rest[b_i] in r:
-                        chain, ok = r, True
-                if ok and len(chain) > len(best):
-                    best = chain
+                    if ia in r and ib in r and len(r) > len(best):
+                        best = r
         if len(best) < 2:
             break
         rows.append(best)
@@ -281,9 +340,10 @@ def _row_axis(comps: list[Comp], g: list[int]) -> np.ndarray:
     return d / nd if nd > 1e-9 else np.array([1.0, 0.0])
 
 
-def _valid_row(comps: list[Comp], g: list[int], H: float, w: float) -> bool:
+def _valid_row(comps: list[Comp], g: list[int], w: float) -> bool:
     d = _row_axis(comps, g)
     nrm = np.array([-d[1], d[0]])
+    H = _glyph_h(comps, g)
     ctr = np.array([comps[i].center for i in g])
     if len(g) > 2:
         off = np.abs((ctr - ctr.mean(axis=0)) @ nrm)
@@ -297,10 +357,8 @@ def _valid_row(comps: list[Comp], g: list[int], H: float, w: float) -> bool:
         ratios.append(along / perp)
     if np.median(ratios) > 2.0:  # members lie along the row: a dash line, not letters
         return False
-    if np.median([comps[i].long for i in g]) < 0.55 * H:  # slivers and blobs, not letters
-        return False
     pts = np.vstack([comps[i].pts for i in g])
-    if np.ptp(pts @ nrm) < 0.6 * H:
+    if np.ptp(pts @ nrm) < 0.6 * H:  # slivers, not letters
         return False
     return True
 
@@ -434,29 +492,37 @@ def _fit_piece(pts: np.ndarray, near: np.ndarray, Lmin: float, w: float) -> Seg 
 
 def _merge_segments(segs: list[Seg], w: float, size: float) -> list[Seg]:
     segs = sorted(segs, key=lambda s: -s.length)
+    nb = int(180 // 6)
+    buckets: list[list[Seg]] = [[] for _ in range(nb)]
     out: list[Seg] = []
     max_gap = max(3.0 * w, 0.012 * size)
     max_off = max(1.5 * w, 3.0)
     for s in segs:
+        ang = _seg_angle(s)
+        b0 = int(ang // 6) % nb
         merged = False
-        for o in out:
-            da = abs(math.degrees(math.atan2(s.d[1], s.d[0]) - math.atan2(o.d[1], o.d[0]))) % 180
-            if min(da, 180 - da) > 6.0:
-                continue
-            mid = (s.p0 + s.p1) / 2
-            if abs(o.perp(mid)) > max_off or abs(o.perp(s.p0)) > 1.6 * max_off or abs(o.perp(s.p1)) > 1.6 * max_off:
-                continue
-            ta, tb = sorted([o.along(s.p0), o.along(s.p1)])
-            gap = max(ta - o.length, -tb, 0.0) if (tb < 0 or ta > o.length) else 0.0
-            if gap > max_gap:
-                continue
-            lo, hi = min(0.0, ta), max(o.length, tb)
-            p0, p1 = o.p0 + o.d * lo, o.p0 + o.d * hi
-            o.set(p0, p1)
-            merged = True
-            break
+        for bb in (b0, (b0 - 1) % nb, (b0 + 1) % nb):
+            for o in buckets[bb]:
+                da = abs(ang - _seg_angle(o))
+                if min(da, 180 - da) > 6.0:
+                    continue
+                mid = (s.p0 + s.p1) / 2
+                if abs(o.perp(mid)) > max_off or abs(o.perp(s.p0)) > 1.6 * max_off or abs(o.perp(s.p1)) > 1.6 * max_off:
+                    continue
+                ta, tb = sorted([float(o.along(s.p0)), float(o.along(s.p1))])
+                gap = max(ta - o.length, -tb, 0.0) if (tb < 0 or ta > o.length) else 0.0
+                if gap > max_gap:
+                    continue
+                lo, hi = min(0.0, ta), max(o.length, tb)
+                o.set(o.p0 + o.d * lo, o.p0 + o.d * hi)
+                merged = True
+                break
+            if merged:
+                break
         if not merged:
-            out.append(Seg(s.p0.copy(), s.p1.copy()))
+            n_ = Seg(s.p0.copy(), s.p1.copy())
+            out.append(n_)
+            buckets[b0].append(n_)
     return out
 
 
@@ -474,34 +540,6 @@ def _seg_band(shape, s: Seg, half: float) -> np.ndarray:
 
 def _identity(binary: np.ndarray) -> InkClasses:
     return InkClasses(binary.astype(np.uint8) * CUT, None, [])
-
-
-def _estimate_height(comps: list[Comp], w: float, size: float) -> float:
-    """Glyph height: the mode of the sizes of neighbouring, similar-sized components (letters of a word
-    vote for their height; strokes of the part do not agree with their neighbours)."""
-    cand = [c for c in comps if c.n >= 6 and 0.006 * size <= c.long <= 0.045 * size and c.short >= 0.5 * w]
-    votes = []
-    for i in range(len(cand)):
-        a = cand[i]
-        for j in range(i + 1, len(cand)):
-            b = cand[j]
-            r = min(a.long, b.long) / max(a.long, b.long)
-            if r < 0.72:
-                continue
-            gx = max(0, max(a.x0, b.x0) - min(a.x1, b.x1))
-            gy = max(0, max(a.y0, b.y0) - min(a.y1, b.y1))
-            if math.hypot(gx, gy) <= 0.9 * max(a.long, b.long):
-                votes.append(math.sqrt(a.long * b.long))
-    if len(votes) < 2:
-        return 0.016 * size
-    v = np.array(votes)
-    grid = np.linspace(math.log(0.006 * size), math.log(0.045 * size), 60)
-    h = np.zeros(len(grid))
-    for x in np.log(v):
-        h += np.exp(-0.5 * ((grid - x) / 0.12) ** 2)
-    peak = math.exp(grid[int(np.argmax(h))])
-    near = v[(v > 0.8 * peak) & (v < 1.25 * peak)]
-    return float(np.median(near)) if len(near) else peak
 
 
 def _prepare(comps: list[Comp], H: float, w: float, size: float) -> None:
@@ -528,18 +566,12 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     k = max(3, int(round(w)) | 1)
     closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
 
-    # ---- 1. first look: the glyph height from pairs of neighbouring components of equal size
+    # ---- 1. first look: words among whole components, to learn the glyph height
     comps = components(closed)
-    for c in comps:
-        if c.n >= 3 and (c.x1 - c.x0 + c.y1 - c.y0) <= 0.1 * size:
-            _orient(c)
-        else:
-            c.long = c.short = float(max(c.x1 - c.x0, c.y1 - c.y0) + 1)
-    H = _estimate_height(comps, w, size)
-    H0 = H
-    _prepare(comps, H, w, size)
-    words, _ = _group_words(comps, H, w, size)
-    singles = [i for g in words for i in g if comps[i].long <= 1.6 * H]
+    _prepare(comps, 0.014 * size, w, size)
+    words, _ = _group_words(comps, w, size)
+    H = _height_from_words(comps, words, 0.016 * size)
+    singles = [i for g in words for i in g if len(g) >= 2]
     DEBUG.update(H=H, comps1=comps, wordsets1=words)
     text1 = np.zeros(shape, np.uint8)
     for i in singles:
@@ -559,17 +591,16 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     pieces = components(rest)
 
     # ---- 3. words on the pieces
-    for _ in range(2):  # the glyph height is refined from the words found with it
-        _prepare(pieces, H, w, size)
-        words, lone = _group_words(pieces, H, w, size)
-        if not words:
-            return _identity(binary)
-        big = [g for g in words if len(g) >= 3] or words
-        h2 = float(np.median([pieces[i].long if pieces[i].long <= 1.6 * H else pieces[i].short for g in big for i in g]))
-        if abs(h2 / H - 1) < 0.2:
-            break
-        H = h2
-    boxes = [_word_box(pieces, g, H) for g in words]
+    _prepare(pieces, H, w, size)
+    words, lone = _group_words(pieces, w, size)
+    if not words:
+        return _identity(binary)
+    H = _height_from_words(pieces, words, H)
+    words = [g for g in words if 0.55 * H <= _glyph_h(pieces, g) <= 1.7 * H]  # one pen size per drawing
+    if not words:
+        return _identity(binary)
+    lone = [i for i in lone if i not in {j for g in words for j in g}]
+    boxes = [_word_box(pieces, g, _glyph_h(pieces, g)) for g in words]
     in_word = {i for g in words for i in g}
     DEBUG.update(segs=segs, pieces=pieces, words=words, boxes=boxes, lone=lone)
 
@@ -577,10 +608,12 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     segs = _merge_over_text(segs, boxes, H, w)
     DEBUG["segs"] = segs
     _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary)
+    if not any(s_.kind == "dim" for s_ in segs) and len(words) < 3:
+        return _identity(binary)  # one stray "word" and no dimension line: not an annotated drawing
     extra_words = _lone_glyphs(segs, pieces, lone, boxes, in_word, H)
     for g in extra_words:
         words.append(g)
-        boxes.append(_word_box(pieces, g, H))
+        boxes.append(_word_box(pieces, g, _glyph_h(pieces, g)))
         in_word.update(g)
 
     text_mask = np.zeros(shape, np.uint8)
@@ -634,7 +667,7 @@ def _text_owners(segs: list[Seg], boxes: list[TextBox], H: float) -> set[int]:
             if s.length < 2.0 * H or _ang_diff(tb.angle_deg % 180.0, _seg_angle(s)) > 30:
                 continue
             a, p = float(s.along(c)), abs(float(s.perp(c)))
-            if -0.3 * H <= a <= s.length + 0.3 * H and p <= 0.5 * tb.height + 1.5 * H and p < bd:
+            if 0.08 * s.length <= a <= 0.92 * s.length and p <= 0.5 * tb.height + 1.5 * H and p < bd:
                 best, bd = s, p
         if best is not None:
             owners.add(id(best))
@@ -711,19 +744,26 @@ def _merge_over_text(segs: list[Seg], boxes: list[TextBox], H: float, w: float) 
     return segs
 
 
-def _coverage(binary: np.ndarray, s: Seg) -> tuple[float, float]:
-    """(fraction of the axis covered by ink, mean ink width across it, px)."""
+def _coverage(binary: np.ndarray, s: Seg, w: float) -> tuple[float, int]:
+    """(fraction of the axis covered by ink, number of clear gaps along it): a dashed bend line has
+    several gaps of a stroke width or more."""
     n = max(3, int(s.length))
     pos = s.p0[None] + np.linspace(0, s.length, n)[:, None] * s.d[None]
-    offs = np.arange(-8, 9, 1.0)
+    offs = np.arange(-2, 3, 1.0)
     pts = pos[:, None, :] + offs[None, :, None] * s.n[None, None, :]
     x = np.clip(np.round(pts[..., 0]).astype(int), 0, binary.shape[1] - 1)
-    y = np.clip(np.round(pts[..., 0 + 1]).astype(int), 0, binary.shape[0] - 1)
-    ink = binary[y, x]
-    # column is covered if ink within 2 px of the axis
-    cov = float((ink[:, 6:11].max(axis=1) > 0).mean())
-    wid = float(ink.sum(axis=1)[ink.sum(axis=1) > 0].mean()) if (ink.sum(axis=1) > 0).any() else 0.0
-    return cov, wid
+    y = np.clip(np.round(pts[..., 1]).astype(int), 0, binary.shape[0] - 1)
+    on = binary[y, x].max(axis=1) > 0
+    cov = float(on.mean())
+    gaps, run = 0, 0
+    for v in on:
+        if v:
+            if run >= max(2.0 * w, 5.0):
+                gaps += 1
+            run = 0
+        else:
+            run += 1
+    return cov, gaps
 
 
 def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None) -> None:
@@ -740,14 +780,20 @@ def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None
         npiece = int(t0[0]) + int(t1[0])
         ncross = int(t0[1]) + int(t1[1])
         info[id(s)] = (txt, npiece, ncross)
-        cov, wid = _coverage(binary, s) if binary is not None else (1.0, 0.0)
-        s.feat = dict(txt=txt, npiece=npiece, ncross=ncross, cov=cov, wid=wid, thick=s.thick, len=s.length / H)
+        cov, gaps = _coverage(binary, s, w) if binary is not None else (1.0, 0)
+        dashed = gaps >= 3
+        s.feat = dict(txt=txt, npiece=npiece, ncross=ncross, cov=cov, gaps=gaps, dashed=dashed, thick=s.thick, len=s.length / H)
         score = 2.0 * txt + 1.0 * npiece + 0.4 * ncross
+        if dashed and npiece < 2:  # a dashed line with no terminators at both ends is a bend line
+            continue
         if score >= 3.0 or (txt and npiece + ncross >= 1 and npiece >= 1):
             s.kind = "dim"
     dims = [s for s in segs if s.kind == "dim"]
-    new: list[Seg] = []
-    for t in list(segs):
+    queue = [t for t in segs if t.kind == "cut"]
+    guard = 0
+    while queue and guard < 400:
+        guard += 1
+        t = queue.pop()
         if t.kind != "cut" or t.length < 0.6 * H:
             continue
         for d in dims:
@@ -766,9 +812,9 @@ def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None
                 t.kind = "ext"
                 rest = _split_ext(t, d, ts, segs, H, w)
                 if rest is not None:
-                    new.append(rest)
+                    segs.append(rest)
+                    queue.append(rest)
                 break
-    segs.extend(new)
     DEBUG["seg_info"] = info
 
 
