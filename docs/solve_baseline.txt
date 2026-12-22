@@ -1,0 +1,201 @@
+# WP11 solver benchmark, SYNTHETIC annotated drawings. Ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy.
+# Tuning used seeds 1000-1099 only (equal_length off, grid tidy on). Reported once on development seeds 7400 and 8000, n=100 each. Frozen test set (>= 900000) not used.
+# python -m sketch2cad.bench_solve --n 100 --seed {7400,8000} --front {gt,clean,photo} --corruptions
+
+=================== front gt, seed 7400
+SYNTHETIC annotated drawings (seed 7400, front gt): 100 drawings (ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy)
+fully correct (a)  solver off, width given (current pipeline):  64.0% of 100 reconstructed    64.0% of 100 drawings   topology 80%  counts 100%
+fully correct (a0) solver off, no scale (A4 fallback):   0.0% of 100 reconstructed     0.0% of 100 drawings   topology 71%  counts 4%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  64.0% of 100 reconstructed    64.0% of 100 drawings   topology 80%  counts 100%
+fully correct (bw) solver, GT dimensions, width also given:  65.0% of 100 reconstructed    65.0% of 100 drawings   topology 80%  counts 100%
+on the 100 drawings where (a) and (b) both produced a pattern: fully correct (a) 64.0%  (b) 64.0%  improved 3  regressed 3
+scale-recovery error (a0, worst of width/height rel. error): median 18.75%  p90 85.38%  within 2%: 3%
+scale-recovery error (b, worst of width/height rel. error): median 0.05%  p90 0.54%  within 2%: 100%
+bend notes assumed up/90 (a): 79 noted bends, direction right 75%, direction+angle right 47%
+bend notes from notes (b): 79 noted bends, direction right 100%, direction+angle right 100%
+diagnostic classification of (b) drawings (a drawing can have several): insufficient 100, redundant 5
+ground-truth dimension outcomes in (b): applied 353, applied_note 102, unmatched 8
+
+corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)
+corruption    n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted
+noise       100            27%       64%       40%     60%            13%                6%
+x10         100            43%       64%      100%      0%             0%                0%
+swap         57            46%       63%       95%      5%            14%                0%
+drop        100            44%       64%      100%      0%             0%                0%
+cand_wrong  100            44%       64%      100%      0%             0%                0%   candidate applied as constraint: 0
+reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for 'drop', lists unconstrained parameters; silent = nothing about it in the report;
+distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' perturbs every dimension by N(0, 0.3 mm) and is expected to be absorbed (within tolerance).
+mean time per drawing for all variants (excluding detection): 0.7 s
+
+=================== front gt, seed 8000
+SYNTHETIC annotated drawings (seed 8000, front gt): 100 drawings (ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy)
+fully correct (a)  solver off, width given (current pipeline):  73.0% of 100 reconstructed    73.0% of 100 drawings   topology 87%  counts 100%
+fully correct (a0) solver off, no scale (A4 fallback):   1.0% of 100 reconstructed     1.0% of 100 drawings   topology 78%  counts 9%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  77.0% of 100 reconstructed    77.0% of 100 drawings   topology 87%  counts 100%
+fully correct (bw) solver, GT dimensions, width also given:  77.0% of 100 reconstructed    77.0% of 100 drawings   topology 87%  counts 100%
+on the 100 drawings where (a) and (b) both produced a pattern: fully correct (a) 73.0%  (b) 77.0%  improved 5  regressed 1
+scale-recovery error (a0, worst of width/height rel. error): median 21.58%  p90 81.09%  within 2%: 6%
+scale-recovery error (b, worst of width/height rel. error): median 0.04%  p90 0.48%  within 2%: 100%
+bend notes assumed up/90 (a): 81 noted bends, direction right 69%, direction+angle right 44%
+bend notes from notes (b): 81 noted bends, direction right 100%, direction+angle right 100%
+diagnostic classification of (b) drawings (a drawing can have several): insufficient 100, redundant 4
+ground-truth dimension outcomes in (b): applied 359, applied_note 105, unmatched 6
+
+corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)
+corruption    n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted
+noise       100            34%       77%       42%     58%             7%                3%
+x10         100            51%       77%      100%      0%             0%                0%
+swap         48            56%       83%       90%     10%             8%                0%
+drop        100            50%       77%      100%      0%             0%                0%
+cand_wrong  100            52%       77%      100%      0%             0%                0%   candidate applied as constraint: 0
+reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for 'drop', lists unconstrained parameters; silent = nothing about it in the report;
+distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' perturbs every dimension by N(0, 0.3 mm) and is expected to be absorbed (within tolerance).
+mean time per drawing for all variants (excluding detection): 0.8 s
+
+=================== front clean, seed 7400
+SYNTHETIC annotated drawings (seed 7400, front clean): 100 drawings (ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy)
+fully correct (a)  solver off, width given (current pipeline):  14.1% of 99 reconstructed    14.0% of 100 drawings   topology 48%  counts 58%
+fully correct (a0) solver off, no scale (A4 fallback):   0.0% of 99 reconstructed     0.0% of 100 drawings   topology 46%  counts 4%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  14.3% of 98 reconstructed    14.0% of 100 drawings   topology 49%  counts 58%
+fully correct (bw) solver, GT dimensions, width also given:  15.3% of 98 reconstructed    15.3% of 98 drawings   topology 49%  counts 58%
+on the 98 drawings where (a) and (b) both produced a pattern: fully correct (a) 14.3%  (b) 14.3%  improved 1  regressed 1
+scale-recovery error (a0, worst of width/height rel. error): median 20.45%  p90 96.90%  within 2%: 5%
+scale-recovery error (b, worst of width/height rel. error): median 0.35%  p90 12.41%  within 2%: 88%
+bend notes assumed up/90 (a): 79 noted bends, direction right 65%, direction+angle right 39%
+bend notes from notes (b): 78 noted bends, direction right 82%, direction+angle right 82%
+diagnostic classification of (b) drawings (a drawing can have several): insufficient 98, redundant 6
+ground-truth dimension outcomes in (b): applied 280, applied_note 87, rejected_disagrees 3, unmatched 79
+
+corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)
+corruption    n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted
+noise        98             5%       14%       69%     31%            11%                2%
+x10          98             9%       14%      100%      0%             0%                0%
+swap         55             9%       15%       96%      4%            13%                0%
+drop         98             9%       14%      100%      0%             0%                0%
+cand_wrong   98            10%       14%      100%      0%             0%                0%   candidate applied as constraint: 0
+reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for 'drop', lists unconstrained parameters; silent = nothing about it in the report;
+distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' perturbs every dimension by N(0, 0.3 mm) and is expected to be absorbed (within tolerance).
+mean time per drawing for all variants (excluding detection): 0.6 s
+
+=================== front clean, seed 8000
+SYNTHETIC annotated drawings (seed 8000, front clean): 100 drawings (ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy)
+fully correct (a)  solver off, width given (current pipeline):  20.0% of 100 reconstructed    20.0% of 100 drawings   topology 57%  counts 65%
+fully correct (a0) solver off, no scale (A4 fallback):   0.0% of 100 reconstructed     0.0% of 100 drawings   topology 56%  counts 4%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  20.4% of 98 reconstructed    20.0% of 100 drawings   topology 57%  counts 65%
+fully correct (bw) solver, GT dimensions, width also given:  20.4% of 98 reconstructed    20.4% of 98 drawings   topology 58%  counts 66%
+on the 98 drawings where (a) and (b) both produced a pattern: fully correct (a) 20.4%  (b) 20.4%  improved 0  regressed 0
+scale-recovery error (a0, worst of width/height rel. error): median 26.74%  p90 88.23%  within 2%: 4%
+scale-recovery error (b, worst of width/height rel. error): median 0.36%  p90 2.37%  within 2%: 89%
+bend notes assumed up/90 (a): 81 noted bends, direction right 57%, direction+angle right 35%
+bend notes from notes (b): 80 noted bends, direction right 81%, direction+angle right 81%
+diagnostic classification of (b) drawings (a drawing can have several): contradictory 1, insufficient 98, redundant 4
+ground-truth dimension outcomes in (b): applied 301, applied_note 89, rejected_conflict 2, rejected_disagrees 3, unmatched 69
+
+corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)
+corruption    n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted
+noise        98            13%       20%       65%     35%            10%                1%
+x10          98             9%       20%      100%      0%             0%                0%
+swap         47             9%       13%       94%      6%            13%                0%
+drop         98             7%       20%      100%      0%             0%                0%
+cand_wrong   98             8%       20%      100%      0%             0%                0%   candidate applied as constraint: 0
+reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for 'drop', lists unconstrained parameters; silent = nothing about it in the report;
+distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' perturbs every dimension by N(0, 0.3 mm) and is expected to be absorbed (within tolerance).
+mean time per drawing for all variants (excluding detection): 0.5 s
+
+=================== front photo, seed 7400
+SYNTHETIC annotated drawings (seed 7400, front photo): 100 drawings (ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy)
+fully correct (a)  solver off, width given (current pipeline):   1.1% of 91 reconstructed     1.0% of 100 drawings   topology 18%  counts 15%
+fully correct (a0) solver off, no scale (A4 fallback):   0.0% of 91 reconstructed     0.0% of 100 drawings   topology 13%  counts 3%
+fully correct (b)  solver, GT dimensions, scale from dimensions:   1.2% of 80 reconstructed     1.0% of 100 drawings   topology 16%  counts 15%
+fully correct (bw) solver, GT dimensions, width also given:   1.2% of 80 reconstructed     1.2% of 80 drawings   topology 20%  counts 16%
+on the 80 drawings where (a) and (b) both produced a pattern: fully correct (a) 1.2%  (b) 1.2%  improved 0  regressed 0
+scale-recovery error (a0, worst of width/height rel. error): median 57.98%  p90 97.38%  within 2%: 2%
+scale-recovery error (b, worst of width/height rel. error): median 15.02%  p90 94.35%  within 2%: 28%
+bend notes assumed up/90 (a): 71 noted bends, direction right 37%, direction+angle right 20%
+bend notes from notes (b): 59 noted bends, direction right 27%, direction+angle right 27%
+diagnostic classification of (b) drawings (a drawing can have several): insufficient 80, redundant 1
+ground-truth dimension outcomes in (b): applied 61, applied_note 35, rejected_disagrees 5, unmatched 249
+
+corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)
+corruption    n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted
+noise        80             1%        1%       96%      4%            11%                0%
+x10          80             0%        1%      100%      0%             0%                0%
+swap         46             0%        0%      100%      0%            24%                0%
+drop         80             0%        1%      100%      0%             0%                0%
+cand_wrong   80             0%        1%      100%      0%             0%                0%   candidate applied as constraint: 0
+reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for 'drop', lists unconstrained parameters; silent = nothing about it in the report;
+distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' perturbs every dimension by N(0, 0.3 mm) and is expected to be absorbed (within tolerance).
+mean time per drawing for all variants (excluding detection): 0.4 s
+
+=================== front photo, seed 8000
+SYNTHETIC annotated drawings (seed 8000, front photo): 100 drawings (ground-truth dimensions are an UPPER BOUND, not end-to-end accuracy)
+fully correct (a)  solver off, width given (current pipeline):   3.3% of 91 reconstructed     3.0% of 100 drawings   topology 26%  counts 23%
+fully correct (a0) solver off, no scale (A4 fallback):   0.0% of 91 reconstructed     0.0% of 100 drawings   topology 26%  counts 3%
+fully correct (b)  solver, GT dimensions, scale from dimensions:   3.6% of 83 reconstructed     3.0% of 100 drawings   topology 27%  counts 19%
+fully correct (bw) solver, GT dimensions, width also given:   3.6% of 83 reconstructed     3.6% of 83 drawings   topology 28%  counts 20%
+on the 83 drawings where (a) and (b) both produced a pattern: fully correct (a) 3.6%  (b) 3.6%  improved 0  regressed 0
+scale-recovery error (a0, worst of width/height rel. error): median 42.82%  p90 90.69%  within 2%: 2%
+scale-recovery error (b, worst of width/height rel. error): median 11.45%  p90 89.09%  within 2%: 24%
+bend notes assumed up/90 (a): 74 noted bends, direction right 31%, direction+angle right 23%
+bend notes from notes (b): 66 noted bends, direction right 36%, direction+angle right 36%
+diagnostic classification of (b) drawings (a drawing can have several): insufficient 83, redundant 1
+ground-truth dimension outcomes in (b): applied 63, applied_note 47, rejected_disagrees 5, unmatched 252
+
+corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)
+corruption    n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted
+noise        83             5%        4%       93%      7%             8%                0%
+x10          83             1%        4%      100%      0%             0%                0%
+swap         40             0%        2%      100%      0%            25%                0%
+drop         83             1%        4%      100%      0%             0%                0%
+cand_wrong   83             1%        4%      100%      0%             0%                0%   candidate applied as constraint: 0
+reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for 'drop', lists unconstrained parameters; silent = nothing about it in the report;
+distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' perturbs every dimension by N(0, 0.3 mm) and is expected to be absorbed (within tolerance).
+mean time per drawing for all variants (excluding detection): 0.4 s
+
+=================== solver-off no-regression (bench_reconstruct, byte-identical output to main c7ccfc5)
+-- classic seed 7000 n=100
+drawings: 100   reconstructed: 98   valid pattern: 98.0%   via convex fallback: 2
+outline IoU            mean 0.9702   median 0.9963   p10 0.9861   min 0.1251
+outline Hausdorff      mean 20.03 mm   median 0.50   p90 2.00   bias +20.03
+outline topology right 98.0% of drawings (corner features under 2 stroke widths ignored; median threshold 2.68 mm)
+outline height error   mean 20.00 mm   median 0.50   p90 2.00   bias +20.00
+hole centre error      mean 0.35 mm   median 0.00   p90 1.12   bias +0.35
+hole diameter error    mean 0.06 mm   median 0.00   p90 0.50   bias -0.04
+hole diameter exact    87.4%
+slot centre error      mean 0.47 mm   median 0.50   p90 1.12   bias +0.47
+slot length error      mean 0.17 mm   median 0.00   p90 0.50   bias -0.06
+slot width error       mean 0.33 mm   median 0.50   p90 0.50   bias +0.32
+bend position error    mean 0.39 mm   median 0.00   p90 1.00   bias +0.39
+cutout centre error    (none)
+cutout area error      (none)
+holes                  true 275  found 246  matched 246
+slots                  true 98  found 91  matched 88
+bends                  true 115  found 107  matched 107
+cutouts                true 0  found 3  matched 0
+feature counts right   75.5% of drawings (holes, slots, bends)
+cutout count right     96.9% of drawings
+fully correct          45.9% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
+fully correct (legacy) 45.9% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
+-- varied seed 7100 n=100
+drawings: 100   reconstructed: 97   valid pattern: 97.0%   via convex fallback: 4
+outline IoU            mean 0.9240   median 0.9943   p10 0.6660   min 0.0627
+outline Hausdorff      mean 19.79 mm   median 1.28   p90 33.20   bias +19.79
+outline topology right 55.7% of drawings (corner features under 2 stroke widths ignored; median threshold 2.44 mm)
+outline height error   mean 16.05 mm   median 0.50   p90 8.00   bias +16.05
+hole centre error      mean 0.45 mm   median 0.00   p90 1.12   bias +0.45
+hole diameter error    mean 0.05 mm   median 0.00   p90 0.00   bias -0.02
+hole diameter exact    90.5%
+slot centre error      mean 0.56 mm   median 0.50   p90 1.12   bias +0.56
+slot length error      mean 0.15 mm   median 0.00   p90 0.50   bias -0.07
+slot width error       mean 0.36 mm   median 0.50   p90 1.00   bias +0.36
+bend position error    mean 0.47 mm   median 0.00   p90 1.50   bias +0.47
+cutout centre error    mean 0.43 mm   median 0.35   p90 0.82   bias +0.43
+cutout area error      mean 1.76 %   median 1.55   p90 3.43   bias +1.76
+holes                  true 311  found 265  matched 264
+slots                  true 93  found 84  matched 81
+bends                  true 99  found 90  matched 87
+cutouts                true 91  found 63  matched 58
+feature counts right   64.9% of drawings (holes, slots, bends)
+cutout count right     72.2% of drawings
+fully correct          22.7% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
+fully correct (legacy) 45.4% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
