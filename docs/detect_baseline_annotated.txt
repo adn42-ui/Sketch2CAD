@@ -1,0 +1,29 @@
+# bench_detect --shapes annotated --n 100 --seed 7100: WITH separation
+samples: 100   preprocessed: 100
+feature       gt  pred  precision   recall     F1  mean err mm
+hole         313   219      0.863    0.604  0.711        0.145
+slot          97   113      0.735    0.856  0.790        0.183
+bend_line    101   114      0.649    0.733  0.688        0.313
+cut_line    1414  1361      0.656    0.632  0.644        0.188
+all features by ink:
+  marker   precision 0.625  recall 0.542
+  pen      precision 0.716  recall 0.691
+  pencil   precision 0.673  recall 0.654
+arc          132   102      0.382    0.295  0.333        0.638
+arcs: 201 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 1 predicted arcs on them ignored
+mean detect() time per drawing: 4136 ms
+
+# same drawings, --no-separate
+samples: 100   preprocessed: 100
+feature       gt  pred  precision   recall     F1  mean err mm
+hole         313   175      0.829    0.463  0.594        0.145
+slot          97   151      0.609    0.948  0.742        0.173
+bend_line    101   113      0.752    0.842  0.794        0.312
+cut_line    1414  1583      0.610    0.682  0.644        0.181
+all features by ink:
+  marker   precision 0.605  recall 0.582
+  pen      precision 0.651  recall 0.716
+  pencil   precision 0.634  recall 0.654
+arc          132   159      0.352    0.424  0.385        0.707
+arcs: 201 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 1 predicted arcs on them ignored
+mean detect() time per drawing: 4950 ms
