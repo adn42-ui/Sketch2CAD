@@ -28,7 +28,7 @@ computer. The point is to test messy, real drawings.
 Use the real part sizes you would use (roughly 50 to 400 mm). Pick a sheet thickness for each
 sketch and note it (0.8, 1.0, 1.5, 2.0 mm are typical).
 
-**Target: 30 sketches minimum, 60 ideally.** Aim for roughly this mix (one sketch usually covers
+**Target: 30 sketches minimum, 60 ideally, ideally drawn by 3 or more people** (each person draws differently, and a model tuned on one hand can fail on another; record who drew each one in `drawn_by`). Aim for roughly this mix (one sketch usually covers
 several rows; count it under its main outline):
 
 | Shape | Min of 30 | Ideal of 60 | Notes |
