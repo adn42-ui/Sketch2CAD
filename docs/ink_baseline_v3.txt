@@ -1,14 +1,14 @@
-# bench_ink --n 100 --seed 7400 (WP8 second round: text-only acceptance, fragment clusters; all synthetic)
-samples: 100   mean separation time: 1411 ms
+# bench_ink --n 100 --seed 7400 (WP8 second round: text-only acceptance, fragment clusters; all synthetic; separation time measured with other benchmarks running)
+samples: 100   mean separation time: 554 ms
 class            gt px   pred px  precision   recall     F1
-cut+bend       4245076   5410910      0.726    0.926  0.814
-dimension      1467794    876308      0.620    0.370  0.463
-text            590554    430260      0.819    0.597  0.691
+cut+bend       4245076   5430928      0.724    0.926  0.813
+dimension      1467794    874255      0.623    0.371  0.465
+text            590554    412295      0.819    0.572  0.674
 confusion (rows ground truth, columns predicted; px):
              background        cut       bend  dimension       text      other
-cut                   0    3930695          0     278290      36091          0
-bend                  0     365297          0      39933       8824          0
-dimension             0     891809          0     543210      32775          0
-text                  0     223109          0      14875     352570          0
-word recall (>= 80 % of the char boxes inside one predicted box): 244/463 = 0.527
-word box precision (>= 50 % of the box is ground-truth text ink): 280/347 = 0.807
+cut                   0    3932413          0     278123      34540          0
+bend                  0     367282          0      37948       8824          0
+dimension             0     891834          0     544757      31203          0
+text                  0     239399          0      13427     337728          0
+word recall (>= 80 % of the char boxes inside one predicted box): 239/463 = 0.516
+word box precision (>= 50 % of the box is ground-truth text ink): 274/340 = 0.806

@@ -1,14 +1,14 @@
 # bench_detect --shapes annotated --n 100 --seed 7100 --separate (WP8 second round; synthetic; machine shared with other benchmarks, so times are inflated)
 samples: 100   preprocessed: 100
 feature       gt  pred  precision   recall     F1  mean err mm
-hole         313   226      0.867    0.626  0.727        0.148
-slot          97   111      0.766    0.876  0.817        0.175
+hole         313   223      0.865    0.617  0.720        0.147
+slot          97   113      0.752    0.876  0.810        0.175
 bend_line    101   115      0.739    0.842  0.787        0.316
-cut_line    1414  1330      0.686    0.646  0.665        0.186
+cut_line    1414  1333      0.685    0.646  0.665        0.187
 all features by ink:
   marker   precision 0.645  recall 0.573
-  pen      precision 0.751  recall 0.709
-  pencil   precision 0.719  recall 0.667
-arc          132   113      0.381    0.326  0.351        0.696
+  pen      precision 0.748  recall 0.707
+  pencil   precision 0.713  recall 0.664
+arc          132   117      0.393    0.348  0.369        0.690
 arcs: 201 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 1 predicted arcs on them ignored
-mean detect() time per drawing: 9444 ms
+mean detect() time per drawing: 8774 ms

@@ -50,6 +50,7 @@ R 0.449, cut+bend P 0.746 / R 0.942, word recall 0.520, word-box precision 0.877
 | Clusters only when a dimension line is confirmed, word axis from the ink box, merge of touching collinear segments | 0.794 / 0.712 | 0.702 / 0.477 | 0.648 | |
 | A segment with text beside it and a good end is a dimension line (before it also needed a separate arrowhead piece) | 0.794 / 0.712 | 0.712 / 0.502 | 0.648 | |
 | Arc filter on words and clusters, arrowhead-neighbourhood filter on clusters | 0.818 / 0.698 | 0.713 / 0.505 | 0.629 (box precision 0.816) | 2 |
+| Text-only words must have glyph pieces of similar size and not be evenly spaced dashes (final code) | 0.816 / 0.679 | 0.716 / 0.505 | | 1 of 60 classic, 0 of 60 varied; seed 1001 (new tuning drawings): 0 of 100 classic, 1 of 100 varied |
 
 Why each helps:
 
@@ -67,6 +68,38 @@ Why each helps:
 * **Merging collinear segments** (gap up to 8 `H`, both pieces >= 1.5 `H`, plus the old "a word sits in
   the gap" rule) rejoins dimension lines that pen dropouts split; an off-by-one that left exactly
   touching pieces unmerged was fixed.
+
+## Results on the reporting seeds (run once, final code; all synthetic)
+
+`bench_ink --n 100 --seed 7400` (annotated drawings), before = E9 code (`docs/ink_baseline_v2.txt`):
+
+| Class | Before P / R / F1 | After P / R / F1 |
+|---|---|---|
+| text | 0.816 / 0.461 / 0.589 | 0.819 / 0.572 / 0.674 |
+| dimension | 0.646 / 0.346 / 0.451 | 0.623 / 0.371 / 0.465 |
+| cut + bend | 0.710 / 0.936 / 0.807 | 0.724 / 0.926 / 0.813 |
+| word recall / word-box precision | 0.413 / 0.841 | 0.516 / 0.806 |
+
+**The WP8 acceptance targets (text precision and recall both >= 0.90) are not met**: text recall is 0.57,
+dimension F1 is 0.47 (target 0.80). Full output: `docs/ink_baseline_v3.txt`.
+
+`bench_detect --shapes annotated --n 100 --seed 7100 --separate` (detection on annotated drawings,
+mean F1 over hole / slot / bend / cut): 0.746 (hole 0.720, slot 0.810, bend 0.787, cut 0.665) against 0.725
+for the E9 code and 0.899 on unannotated varied drawings; the gap to unannotated is still 0.15
+(`docs/detect_baseline_annotated_v3.txt`).
+
+Unannotated drawings with separation on (rows that change; everything else is identical because the
+separator returns the mask unchanged):
+
+* classic, seed 7000, n=200: 1 row changes (row 199, a pen drawing; 266 px of dimension graphics are taken
+  out and one of its two slots is no longer found). hole 0.968, slot 0.930 (baseline 0.933), bend 0.920, cut 0.927.
+* varied, seed 7100, n=100: 2 rows change (rows 53 and 79, both pencil; a word-like fragment next to a part
+  edge confirms a "dimension line" that is a notch wall; row 53 loses 2 cut lines and an arc, row 79 a slot and
+  an arc and 2 cut lines). Per-feature F1 for these 100 is in the same range as the baseline
+  (hole 0.937, slot 0.942 vs 0.948, bend 0.922, cut 0.802 vs 0.806; measured before the last
+  consistency rules, which removed 4 of the 6 rows that changed at that point).
+* So the "identical row for row" safety requirement is **not met**: 3 of 300 reporting drawings change.
+  `detect(separate=True)` therefore stays opt-in.
 
 ## Parameters and how they were chosen (tuning seeds 1000-1099 only)
 
