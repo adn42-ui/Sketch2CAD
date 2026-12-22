@@ -51,6 +51,9 @@ def single(family: str, corners: dict | None = None, **kw) -> GeneratorConfig:
 
 def test_classic_generator_fingerprint_unchanged():
     patterns = [generate_pattern(np.random.default_rng([1000, i])).to_dict() for i in range(30)]
+    for d in patterns:  # schema 0.2 (WP7) added these; the geometry itself must be unchanged
+        d["schema_version"] = "0.1"
+        assert d.pop("annotations") == []
     digest = hashlib.sha256(json.dumps(patterns, sort_keys=True).encode()).hexdigest()
     assert digest == CLASSIC_FINGERPRINT
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -86,8 +87,15 @@ def main(argv: list[str] | None = None) -> None:
         default="classic",
         help="classic: rectangles only; varied: L/T/U, notches, tabs, chamfers, fillets, rectangular cutouts",
     )
+    parser.add_argument(
+        "--annotations",
+        action="store_true",
+        help="add hand-drafted dimensions, callouts and bend notes to the ground truth (schema 0.2)",
+    )
     args = parser.parse_args(argv)
     config = GeneratorConfig.varied() if args.shapes == "varied" else None
+    if args.annotations:
+        config = replace(config or GeneratorConfig(), annotations=True)
     index = generate_dataset(args.n, args.out, args.seed, args.px_per_mm, config)
     print(f"wrote {args.n} samples to {Path(args.out).resolve()} (summary: {index.name})")
 

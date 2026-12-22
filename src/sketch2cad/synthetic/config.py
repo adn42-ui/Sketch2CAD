@@ -31,6 +31,13 @@ class GeneratorConfig:
     #: Maximum number of rectangular cutouts (optionally with corner radii).
     max_rect_cutouts: int = 0
 
+    # --- Hand-drafted annotations (dimensions, callouts, bend notes). Off by default. --- #
+    annotations: bool = False
+    #: Per-drawing annotation density is drawn uniformly from this range (0 = width only, 1 = everything).
+    annotation_density: tuple[float, float] = (0.0, 1.0)
+    #: Chance that a drawing with annotations also carries a "T=" thickness note.
+    annotation_thickness_prob: float = 0.5
+
     def is_classic(self) -> bool:
         """True if this config selects the original rectangle-only generator."""
         return (
@@ -50,6 +57,11 @@ class GeneratorConfig:
         )
         base.update(overrides)
         return cls(**base)
+
+    @classmethod
+    def annotated(cls, **overrides) -> GeneratorConfig:
+        """Preset: ``varied()`` shapes plus hand-drafted annotations."""
+        return cls.varied(**{"annotations": True, **overrides})
 
     def validate_shapes(self) -> None:
         for name, table, allowed in (

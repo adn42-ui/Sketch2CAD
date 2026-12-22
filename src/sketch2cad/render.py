@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .annotations import annotated_extent
 from .geometry import Arc, FlatPattern, Line, Loop, Point
 
 _SHIFT = 4  # OpenCV fixed-point bits for sub-pixel drawing
@@ -54,6 +55,9 @@ class RenderInfo:
 
 
 def _bbox(pattern: FlatPattern) -> tuple[float, float, float, float]:
+    """Pattern extent in mm; with annotations it also covers their ink (dimensions sit outside the outline)."""
+    if pattern.annotations:
+        return annotated_extent(pattern)
     pts = pattern.boundary.ordered_points(arc_samples=64)
     xs, ys = [p.x for p in pts], [p.y for p in pts]
     return min(xs), min(ys), max(xs), max(ys)

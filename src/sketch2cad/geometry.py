@@ -24,7 +24,11 @@ from typing import Literal, Union
 
 import numpy as np
 
-SCHEMA_VERSION = "0.1"
+from .annotations import Annotation
+
+SCHEMA_VERSION = "0.2"
+#: Versions ``from_dict`` can read (0.1 has no annotations).
+SUPPORTED_SCHEMAS = ("0.1", "0.2")
 
 #: Two points closer than this (mm) count as the same point.
 TOLERANCE = 1e-6
@@ -367,6 +371,7 @@ class FlatPattern:
     bends: list[BendLine] = field(default_factory=list)
     material: str | None = None
     metadata: dict = field(default_factory=dict)  # e.g. generator name, seed
+    annotations: list[Annotation] = field(default_factory=list)  # drafting dimensions, callouts, notes
     units: str = "mm"
     schema_version: str = SCHEMA_VERSION
 
@@ -492,13 +497,14 @@ class FlatPattern:
             "cutouts": [c.to_dict() for c in self.cutouts],
             "bends": [b.to_dict() for b in self.bends],
             "metadata": self.metadata,
+            "annotations": [a.to_dict() for a in self.annotations],
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> FlatPattern:
         version = d.get("schema_version")
-        if version != SCHEMA_VERSION:
-            raise ValueError(f"unsupported schema_version {version!r}, expected {SCHEMA_VERSION!r}")
+        if version not in SUPPORTED_SCHEMAS:
+            raise ValueError(f"unsupported schema_version {version!r}, expected one of {SUPPORTED_SCHEMAS}")
         return cls(
             boundary=Loop.from_dict(d["boundary"]),
             thickness=float(d["thickness"]),
@@ -507,8 +513,9 @@ class FlatPattern:
             bends=[BendLine.from_dict(b) for b in d.get("bends", [])],
             material=d.get("material"),
             metadata=d.get("metadata", {}),
+            annotations=[Annotation.from_dict(a) for a in d.get("annotations", [])],
             units=d.get("units", "mm"),
-            schema_version=version,
+            schema_version=SCHEMA_VERSION,  # a 0.1 file is upgraded in memory
         )
 
     def to_json(self, path: str | Path | None = None, indent: int = 2) -> str:
