@@ -1,10 +1,13 @@
+# python -m sketch2cad.bench_detect --n 200 --seed 7000   (WP6 final code; timing taken while other jobs ran)
 samples: 200   preprocessed: 200
 feature       gt  pred  precision   recall     F1  mean err mm
 hole         591   554      1.000    0.937  0.968        0.115
-slot         200   192      0.948    0.910  0.929        0.176
+slot         200   188      0.963    0.905  0.933        0.176
 bend_line    234   229      0.930    0.910  0.920        0.308
-cut_line     800   856      0.905    0.969  0.936        0.303
+cut_line     800   872      0.889    0.969  0.927        0.302
 all features by ink:
-  marker   precision 0.920  recall 0.909
-  pen      precision 0.957  recall 0.955
-  pencil   precision 0.935  recall 0.958
+  marker   precision 0.909  recall 0.909
+  pen      precision 0.949  recall 0.955
+  pencil   precision 0.933  recall 0.956
+arcs: no ground-truth arcs; predicted 21 (0.105 false positives per drawing)
+mean detect() time per drawing: 1164 ms

@@ -43,10 +43,13 @@ from .primitives import (  # noqa: F401  (re-exported for compatibility)
     extend_to_cut_lines,
     fit_circle,
     find_arcs,
+    gap_is_occupied,
     fit_line,
     merge_collinear,
     near_segments,
     ransac_segments,
+    recover_short_segments,
+    refit_corner_arcs,
     skeleton_points,
     snap_lines_to_arcs,
 )
@@ -93,10 +96,19 @@ def detect(mask: np.ndarray, seed: int = 0) -> Detections:
         # Arcs first, so straight-line RANSAC cannot swallow a corner fillet.
         # (Own rng: the line RANSAC sequence is unchanged on arc-free drawings.)
         out.arcs, pts = find_arcs(pts, w, size, np.random.default_rng([seed, 1]))
+    short: list[Segment] = []
     if len(pts):
         segs = ransac_segments(pts, w, size, np.random.default_rng(seed))
-        out.cut_lines = merge_collinear(segs, w, size)
+        # Chamfers, notch and tab edges are shorter than the RANSAC minimum: they are
+        # skeleton paths between the ends of the segments found so far.
+        short = recover_short_segments(pts, segs, out.arcs, w, size) if segs else []
+        out.cut_lines = merge_collinear(
+            segs, w, size, veto=(lambda a, b: gap_is_occupied(a, b, short, w)) if short else None)
+    out.cut_lines += short
     if out.arcs:
+        # Corner fillets: radius from the circle tangent to both neighbouring lines
+        # (robust for thick strokes); fillets too small to draw become sharp corners.
+        out.cut_lines, out.arcs = refit_corner_arcs(out.cut_lines, out.arcs, binary, w, size)
         out.cut_lines, out.arcs = snap_lines_to_arcs(out.cut_lines, out.arcs, w)
     # Bend lines run edge to edge: stretch each to the outline it crosses.
     out.bend_lines = [extend_to_cut_lines(b, out.cut_lines, 0.6 * size) for b in out.bend_lines]
