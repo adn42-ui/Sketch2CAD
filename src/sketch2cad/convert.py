@@ -2,6 +2,9 @@
 
     python -m sketch2cad.convert path/to/photo.jpg --width-mm 200
 
+The outline can be a rectangle or a general shape (L, T, U, notches, tabs, chamfers,
+fillets, rectangular cutouts); see ``reconstruct`` for how it is rebuilt.
+
 Give the outline's real overall width (``--width-mm``) and/or height
 (``--height-mm``) so the drawing gets the right size; both is most accurate.
 Without either, the scale assumes the photo shows an A4 page.
