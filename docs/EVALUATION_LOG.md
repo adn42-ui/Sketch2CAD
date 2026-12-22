@@ -107,3 +107,14 @@ Rules:
   - Digit-only accuracy (choice restricted to 0–9): 69.4%, measured on the first 3,000 digits.
   - Main errors: digits rejected as "not a character", and 0 read as O.
 - **Note on test-set use:** this was a diagnostic run. The aggregate accuracy and per-digit accuracy (not individual images) were passed on to the retraining work (WP9b). EMNIST test is therefore no longer perfectly untouched. WP9b selects models on a held-out slice of EMNIST *train* only, and reports on EMNIST test once at the end. The real-sketch final test (rule 3) is the clean measure of real-world performance.
+
+## E8. WP8: classical annotation / part-ink separation (all synthetic)
+- **Commit:** a0f3c38 (before this log entry's own commit)
+- **Dataset:** synthetic only. Tuned on annotated seeds 1000-1099 (60 cached, 30 used for scoring). Reported once on unseen seeds: bench_ink annotated seed 7400 n=100; bench_detect classic seed 7000 n=200, varied seed 7100 n=100, annotated seed 7100 n=100.
+- **Conditions:** classical separator (no ML) routes only part ink into detect(); identity when no free-standing text is found.
+- **Results (synthetic, not real-world):**
+  - Pixel separation (bench_ink 7400): text P 0.81 / R 0.59; dimension P 0.61 / R 0.35 (F1 0.44); cut+bend P 0.72 / R 0.93. Word recall 54% (251/463). **Targets (text P,R >= 0.90, dimension F1 >= 0.80) NOT met.**
+  - Classic unannotated (7000, n=200): hole .968, slot .933, bend .918, cut .928; baseline .968/.933/.920/.927, within 0.005.
+  - Varied unannotated (7100): mean F1 0.895 with separation vs 0.903 without (baseline reproduced exactly with --no-separate): **0.008 drop, outside the 0.005 tolerance**.
+  - Annotated (7100) mean F1: 0.708 with separation (hole .711 slot .790 bend .688 cut .644), 0.693 without (hole .594 slot .742 bend .794 cut .644). Target (within 0.03 of varied 0.895) **NOT met**.
+  - Time per drawing: unannotated runs 2.2 s (classic) and 3.5 s (varied) measured while 4 benchmarks ran in parallel, so the 1.3x criterion is not reliably measured; separation itself is about 0.12 s on unannotated drawings and 0.4 s on annotated.
