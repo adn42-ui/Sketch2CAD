@@ -54,6 +54,7 @@ from .preprocess import PaperNotFound, preprocess
 from .render import RenderInfo, make_render_info
 from .sketchify import sketchify
 from .synthetic import GeneratorConfig, generate_pattern
+from .evalset import check_seed
 
 #: Ground-truth arcs below this many stroke widths of radius are "don't care".
 DRAWABLE_RADIUS_FACTOR = 2.0
@@ -285,6 +286,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Benchmark feature detection on synthetic photos.")
     parser.add_argument("--n", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1000)
+    parser.add_argument("--final-test", action="store_true", help="run a frozen final-test block (milestones only; see docs/EVALUATION_LOG.md)")
     parser.add_argument("--shapes", choices=("classic", "varied", "annotated"), default="classic")
     sep = parser.add_mutually_exclusive_group()
     sep.add_argument("--separate", dest="separate", action="store_true", default=None,
@@ -292,6 +294,7 @@ def main(argv: list[str] | None = None) -> None:
     sep.add_argument("--no-separate", dest="separate", action="store_false",
                      help="detect on all ink (no annotation separation)")
     args = parser.parse_args(argv)
+    check_seed(args.seed, args.final_test)
     separate = (args.shapes == "annotated") if args.separate is None else args.separate
     print(summarise([score_sample(args.seed, i, args.shapes, separate) for i in range(args.n)]))
 

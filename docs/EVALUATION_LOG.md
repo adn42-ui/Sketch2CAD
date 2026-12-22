@@ -12,7 +12,7 @@ The `docs/*_baseline*.txt` files hold only the latest numbers, and they are over
 |---|---|---|
 | **Tuning** | Synthetic seeds 1000–1099 (detection); character dataset seeds 0–99,999 (train) and 100,000+ (val); EMNIST train digits, with a held-out slice for validation | Fitting, tuning thresholds, model selection |
 | **Development report** | Synthetic seeds 3100, 7000, 7100, 7300, 7400, 8000, 8100, 8200; character dataset seeds 200,000+ | Comparing versions during development. These seeds have been looked at many times in reviews, so they are effectively validation data, not a clean test |
-| **Final test (frozen)** | A new seed block, 900,000+, defined in a frozen manifest with hashes (being built; see below). EMNIST digits test (see the note in E7). Later, a held-out portion of the real sketches | Evaluated only at milestones. Never used to choose thresholds, models or fixes |
+| **Final test (frozen)** | Synthetic set `test_v1`, frozen in `data/eval/test_v1/` (manifest with hashes plus ground-truth JSON; see E13): classic seed 900000 (n=200), varied 900100 (200), annotated 900200 (100), annotated-ink 900300 (100). Benchmarks refuse seeds >= 900000 unless given `--final-test`. EMNIST digits test (see the note in E7). Later, a held-out portion of the real sketches | Evaluated only at milestones. Never used to choose thresholds, models or fixes |
 
 Rules:
 
@@ -198,3 +198,18 @@ Rules:
 - **Commit:** merge of WP8 (branch at f063d62) into main after E11
 - **Decision (reviewer):** WP8 misses its acceptance targets (E8, E9), and with separation on it still changes results on some unannotated reporting-seed drawings. It is merged with `detect(separate=False)` as the default, so behaviour without annotations is identical to before by construction. `bench_detect --shapes annotated` turns separation on by default, and `--separate` / `--no-separate` force either setting. **WP8 stays open; its targets are not met.**
 - **Verification:** the full test suite, and `bench_detect --shapes varied --n 100 --seed 7100` with the new default compared against `docs/detect_baseline_varied.txt`. Every row is identical (hole .937, slot .948, bend .922, cut .806, arc .456). Full suite: 395 passed.
+
+## E13. Synthetic final-test set `test_v1` frozen (no scores)
+- **Commit:** generated at 93a5c51; manifest committed after it
+- **What:** 600 synthetic samples in four blocks. Each block uses the rendering path of the benchmark that will score it:
+
+| Block | Seed | n | Rendering path | Scored by |
+|---|---|---|---|---|
+| classic | 900000 | 200 | 4 px/mm sketch + photo | bench_detect, bench_graph, bench_reconstruct |
+| varied | 900100 | 200 | 4 px/mm sketch + photo | bench_detect, bench_graph, bench_reconstruct |
+| annotated | 900200 | 100 | 4 px/mm sketch + photo | bench_detect --shapes annotated |
+| annotated_ink | 900300 | 100 | `augment_pattern`, 4–10 px/mm | bench_ink |
+
+- **Frozen state:** `data/eval/test_v1/manifest.json` stores the SHA-256 of every ground-truth pattern and every rendered photo. The patterns themselves are stored as JSON, so the ground truth survives later generator changes. `python -m sketch2cad.evalset verify [--all]` regenerates the samples and checks the hashes; `tests/test_evalset.py` checks one sample per block in every test run. If the code ever stops reproducing the set, it is re-frozen as `test_v2` and logged, never edited.
+- **Not yet frozen:** a character-level final test for the recogniser. The synthetic character test seeds (200,000+) have been reported several times, and EMNIST test was used once diagnostically (E7). A clean character test will come from the real sketches.
+- **Use:** no benchmark has been scored on `test_v1`. The first scoring run will be at the next milestone.

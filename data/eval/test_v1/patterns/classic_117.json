@@ -1,0 +1,1 @@
+{"annotations":[],"bends":[],"boundary":{"segments":[{"end":[219.0,0],"start":[0,0],"type":"line"},{"end":[219.0,65.0],"start":[219.0,0],"type":"line"},{"end":[0,65.0],"start":[219.0,65.0],"type":"line"},{"end":[0,0],"start":[0,65.0],"type":"line"}]},"cutouts":[],"holes":[],"material":"AL 5052-H32","metadata":{},"schema_version":"0.2","thickness":2.5,"units":"mm"}

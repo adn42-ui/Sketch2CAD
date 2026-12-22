@@ -33,6 +33,7 @@ from .preprocess import PaperNotFound, preprocess
 from .render import make_render_info
 from .sketchify import sketchify
 from .synthetic import GeneratorConfig, generate_pattern
+from .evalset import check_seed
 
 
 def run_sample(seed: int, i: int, cfg: GeneratorConfig):
@@ -63,8 +64,10 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Benchmark sketch-graph outline recovery on synthetic photos.")
     ap.add_argument("--n", type=int, default=60)
     ap.add_argument("--seed", type=int, default=7300)
+    ap.add_argument("--final-test", action="store_true", help="run a frozen final-test block (milestones only; see docs/EVALUATION_LOG.md)")
     ap.add_argument("--shapes", choices=["classic", "varied"], default="varied")
     args = ap.parse_args(argv)
+    check_seed(args.seed, args.final_test)
     cfg = GeneratorConfig.varied() if args.shapes == "varied" else GeneratorConfig()
 
     n_ok = closed = outer_ok = inner_ok = all_ok = dangling = 0

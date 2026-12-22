@@ -39,6 +39,7 @@ from .ink.classical import separate_annotations
 from .preprocess import PaperNotFound, preprocess
 from .primitives import estimate_stroke_width
 from .synthetic import GeneratorConfig, generate_pattern
+from .evalset import check_seed
 
 HALO = 2.0  # stroke widths
 SCORED = (1, 3, 4)  # cut(+bend), dimension, text
@@ -200,8 +201,10 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Benchmark the classical annotation separation.")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--final-test", action="store_true", help="run a frozen final-test block (milestones only; see docs/EVALUATION_LOG.md)")
     ap.add_argument("--sheet", help="write a contact sheet (6 rows: photo | GT | predicted) to this png instead")
     args = ap.parse_args(argv)
+    check_seed(args.seed, args.final_test)
     if args.sheet:
         contact_sheet(args.seed, 6, args.sheet)
         return

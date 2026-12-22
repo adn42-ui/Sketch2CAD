@@ -62,6 +62,7 @@ from .reconstruct import ReconstructOptions, reconstruct
 from .render import make_render_info
 from .sketchify import sketchify
 from .synthetic import GeneratorConfig, generate_pattern
+from .evalset import check_seed
 
 POS_TOL = 1.0  # mm, "correct" position
 CUTOUT_MATCH = 2.0  # mm, centroid distance to match a cutout
@@ -509,6 +510,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="End-to-end reconstruction accuracy on synthetic photos.")
     parser.add_argument("--n", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1000)
+    parser.add_argument("--final-test", action="store_true", help="run a frozen final-test block (milestones only; see docs/EVALUATION_LOG.md)")
     parser.add_argument("--both", action="store_true", help="give both width and height (default: width only)")
     parser.add_argument("--shapes", choices=("classic", "varied"), default="classic",
                         help="classic: rectangles only; varied: L/T/U/notch/tab outlines, chamfers, fillets, cutouts")
@@ -517,6 +519,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--noise-px", type=float, default=3.0, help="endpoint noise for --gt-driven (default 3 px)")
     parser.add_argument("--stroke-px", type=float, default=3.5, help="pen width for --gt-driven (default 3.5 px at 4 px/mm)")
     args = parser.parse_args(argv)
+    check_seed(args.seed, args.final_test)
     if args.gt_driven:
         print(summarise_gt_driven([score_gt_driven(args.seed, i, args.noise_px, args.stroke_px) for i in range(args.n)], args.noise_px))
         return
