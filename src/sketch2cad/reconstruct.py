@@ -70,6 +70,12 @@ class ReconstructOptions:
     min_corner_strokes: float = 2.0  # fillets / chamfers smaller than this many stroke widths become sharp corners
     bend_direction: str = "up"
     bend_angle: float = 90.0
+    # WP11 (opt-in; the defaults leave every existing result unchanged): refine the geometry with the constraint
+    # solver (solve.py) using written dimensions. ``dimensions`` are ``dimensions.DimensionInput``s.
+    solve: bool = False
+    dimensions: list | None = None
+    solve_options: object | None = None  # solve.SolveOptions
+    alignment: object | None = None  # solve.Alignment, for pattern_mm inputs
 
 
 @dataclass
@@ -79,6 +85,8 @@ class Reconstruction:
     rotation_deg: float
     warnings: list[str] = field(default_factory=list)
     used_fallback: bool = False  # True if the convex-hull outline path produced the pattern
+    frame: tuple | None = None  # (x0, y0, ppm_x, ppm_y) of the graph path's pixel -> mm mapping (y-up px)
+    solve_report: object | None = None  # solve.SolveReport when ReconstructOptions.solve was used
 
 
 # --------------------------------------------------------------------------- #
@@ -842,7 +850,7 @@ def _reconstruct_graph(graph: SketchGraph, rdet: Detections, det: Detections, pa
     )
     if not _repair(pattern, warnings):
         return None
-    return Reconstruction(pattern, ppm, rot, warnings)
+    return Reconstruction(pattern, ppm, rot, warnings, frame=(x0, y0, ppm_x, ppm_y))
 
 
 # --------------------------------------------------------------------------- #
@@ -929,8 +937,40 @@ def _reconstruct_convex(det: Detections, page_shape, opt: ReconstructOptions, ro
 
 def reconstruct(det: Detections, page_shape: tuple[int, int], options: ReconstructOptions | None = None) -> Reconstruction:
     """Detections in page px -> validated FlatPattern in mm (y up, origin at the
-    outline's bottom-left). Never returns a pattern that fails ``validate()``."""
+    outline's bottom-left). Never returns a pattern that fails ``validate()``.
+
+    With ``options.solve`` the geometry is built without grid rounding and refined by ``solve.solve_pattern``
+    (WP11); if the solver cannot be used the normal (grid) result is returned with a warning.
+    """
     opt = options or ReconstructOptions()
+    if not opt.solve:
+        return _reconstruct_core(det, page_shape, opt)
+    from dataclasses import replace
+
+    from . import solve as S
+
+    rec = _reconstruct_core(det, page_shape, replace(opt, grid_mm=1e-6))
+    if rec.pattern is None or rec.used_fallback or rec.frame is None:
+        out = _reconstruct_core(det, page_shape, opt)
+        out.warnings.append("Constraint solver skipped: no graph-based reconstruction to refine.")
+        return out
+    h_px, w_px = page_shape[:2]
+    x0, y0, ppm_x, ppm_y = rec.frame
+    frame = S.PixelFrame((w_px / 2, h_px / 2), rec.rotation_deg, x0, y0, ppm_x, ppm_y)
+    res = S.solve_pattern(rec.pattern, opt.dimensions, opt.solve_options, frame=frame, align=opt.alignment,
+                          scale_given=bool(opt.width_mm or opt.height_mm), page_long_mm=max(h_px, w_px) / rec.px_per_mm)
+    if not res.report.solved:
+        out = _reconstruct_core(det, page_shape, opt)
+        out.warnings.extend(res.report.warnings)
+        out.solve_report = res.report
+        return out
+    rec.pattern = res.pattern
+    rec.px_per_mm = rec.px_per_mm / res.scale
+    rec.solve_report = res.report
+    return rec
+
+
+def _reconstruct_core(det: Detections, page_shape: tuple[int, int], opt: ReconstructOptions) -> Reconstruction:
     warnings: list[str] = []
     rot = _dominant_rotation(det.cut_lines)
 

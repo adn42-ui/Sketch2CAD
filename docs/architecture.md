@@ -219,6 +219,18 @@ The ink-classification stage is the swap point.
   more than 15%) are reported to the user, not silently fitted.
 - Grid rounding stays as a final, optional tidy-up.
 
+#### WP11: solver (implemented, opt-in; details and results in `docs/solver.md`)
+- `solve.py`: `Constraint` (kind, refs, value, weight), `Model` (merged coordinate parameters, inference),
+  `solve_pattern(pattern, dims, ...)` -> `SolveResult(pattern, report, constraints, scale)`.
+  `reconstruct()` calls it only with `ReconstructOptions(solve=True, dimensions=[...])`; the default path and
+  every existing benchmark number are unchanged by construction.
+- Dimensions arrive as `dimensions.DimensionInput` and are matched to features by their anchors, never by
+  index; an ambiguous match is reported `unmatched`. Only `hard` inputs become hard constraints; `candidate`
+  inputs are checked and ranked, and every use is reported.
+- The report classifies the system as contradictory (culprits named), redundant (implied value) and/or
+  insufficient (free parameters, which keep the drawn geometry; "no scale"). A dimension that disagrees with
+  the drawing by more than max(15 %, 2 mm) is rejected and reported, never fitted.
+
 ### 4.6 Real data and labelling
 - `dxf_import.py` reads a DXF on our layers back into a FlatPattern.
 - **Labelling workflow:** photograph a sketch, run `convert`, fix the DXF in
