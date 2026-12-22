@@ -392,7 +392,17 @@ def _row_axis(comps: list[Comp], g: list[int]) -> np.ndarray:
         c = ctr.mean(axis=0)
         d = np.linalg.svd(ctr - c)[2][0]
     nd = np.linalg.norm(d)
-    return d / nd if nd > 1e-9 else np.array([1.0, 0.0])
+    d = d / nd if nd > 1e-9 else np.array([1.0, 0.0])
+    # glyphs of different heights ("12") have centres off the baseline: when the oriented box of the ink is
+    # clearly elongated and disagrees with the centre line, trust the box
+    pts = np.vstack([comps[i].pts for i in g]).astype(np.float32)
+    (_, _), (rw, rh), ang = cv2.minAreaRect(pts)
+    if max(rw, rh) >= 1.4 * min(rw, rh):
+        a = math.radians(ang if rw >= rh else ang + 90.0)
+        dm = np.array([math.cos(a), math.sin(a)])
+        if abs(dm @ d) < math.cos(math.radians(20.0)):
+            d = dm if dm @ d >= 0 else -dm
+    return d
 
 
 def _valid_row(comps: list[Comp], g: list[int], w: float) -> bool:
@@ -483,7 +493,7 @@ def find_segments(binary: np.ndarray, w: float, size: float, Lmin: float) -> lis
     small = binary if f == 1 else (cv2.resize(binary, (binary.shape[1] // f, binary.shape[0] // f),
                                               interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
     Lk = max(5, int(round(Lmin / f)))
-    gapk = int(round(max(2.0, 1.2 * w / f)))
+    gapk = int(round(max(2.0, BRIDGE_W * w / f)))
     near = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
     raw: list[Seg] = []
     for ang in np.arange(0.0, 180.0, ANGLE_STEP):
@@ -540,7 +550,7 @@ def _fit_piece(pts: np.ndarray, near: np.ndarray, Lmin: float, w: float) -> Seg 
     q = p0[None] + np.linspace(0, 1, n)[:, None] * (p1 - p0)[None]
     x = np.clip(np.round(q[:, 0]).astype(int), 0, near.shape[1] - 1)
     y = np.clip(np.round(q[:, 1]).astype(int), 0, near.shape[0] - 1)
-    if near[y, x].mean() < 0.8:
+    if near[y, x].mean() < MIN_COVER:
         return None
     return Seg(p0, p1)
 
@@ -611,7 +621,8 @@ def _paint(mask: np.ndarray, c: Comp) -> None:
     mask[p[:, 1], p[:, 0]] = 1
 
 
-MERGE_MIN_LEN, MERGE_GAP = 2.0, 6.0  # collinear long segments with a gap of up to MERGE_GAP glyph heights are one line
+BRIDGE_W, MIN_COVER = 1.2, 0.8  # line finding: bridge pen dropouts up to BRIDGE_W stroke widths; a line needs MIN_COVER ink along it
+MERGE_MIN_LEN, MERGE_GAP = 1.5, 8.0  # collinear long segments with a gap of up to MERGE_GAP glyph heights are one line
 CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most this many glyph heights
 NOTE_MIN_WORDS, NOTE_MIN_GLYPHS = 1, 3  # text-only acceptance: at least this many clean words of at least this many glyphs
 
@@ -847,7 +858,7 @@ def _merge_over_text(segs: list[Seg], boxes: list[TextBox], H: float, w: float) 
                 if abs(a.perp(b.p0)) > 1.6 * max_off or abs(a.perp(b.p1)) > 1.6 * max_off:
                     continue
                 ta, tb = sorted([float(a.along(b.p0)), float(a.along(b.p1))])
-                if not (ta > a.length or tb < 0):
+                if not (ta >= a.length - 1e-6 or tb <= 1e-6):
                     continue  # overlapping: already one line
                 lo, hi = (a.length, ta) if ta > a.length else (tb, 0.0)
                 gap_lo, gap_hi = min(lo, hi), max(lo, hi)
