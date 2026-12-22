@@ -83,8 +83,9 @@ def fill_halo(gt: np.ndarray, ink: np.ndarray, w: float) -> np.ndarray:
     return out
 
 
-def score_sample(seed: int, i: int, separate=separate_annotations) -> dict | None:
-    s = make_sample(seed, i)
+def score_sample(seed: int, i: int, separate=separate_annotations, sample=None) -> dict | None:
+    """Score one sample; ``sample`` (a ``make_sample`` result) lets a caller reuse a cached sample."""
+    s = sample if sample is not None else make_sample(seed, i)
     if s is None:
         return None
     pattern, pre, gt, ppm, words = s
