@@ -12,6 +12,7 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 | Fully correct rectangular reconstruction | 42% on synthetic drawings |
 | Fully correct complex-shape reconstruction | 9% on synthetic drawings |
 | Valid complex-shape geometry | 97% on synthetic drawings |
+| Dimension reading and association (WP10, end to end) | 6–11% of dimensions correct on synthetic drawings; 90–95% given perfect text and geometry |
 
 How these numbers were measured (the full history, with commits and conditions, is in [docs/EVALUATION_LOG.md](docs/EVALUATION_LOG.md)):
 
@@ -46,6 +47,8 @@ Complete engineering dimension recognition, feature association and dimension-dr
 
 - Until then, scale comes from the width and/or height typed on the command line.
 - Positions are rounded to a 0.5 mm grid, which by itself causes errors of up to about 0.7 mm at a corner.
+
+Dimension reading (WP10) now exists. Given perfect text and geometry, it reads and links 90–95% of dimensions on synthetic drawings. Fully end to end, it manages only 6–11% (synthetic), because handwritten text and dimension lines are not yet separated reliably from the part. Uncertain readings are marked ambiguous or unreadable instead of guessed. A dropped decimal point can still produce a confident wrong value (for example, 2935 for 293.5). None of this has been measured on real sketches.
 
 ## Real-world validation
 

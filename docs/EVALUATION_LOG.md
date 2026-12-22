@@ -213,3 +213,23 @@ Rules:
 - **Frozen state:** `data/eval/test_v1/manifest.json` stores the SHA-256 of every ground-truth pattern and every rendered photo. The patterns themselves are stored as JSON, so the ground truth survives later generator changes. `python -m sketch2cad.evalset verify [--all]` regenerates the samples and checks the hashes; `tests/test_evalset.py` checks one sample per block in every test run. If the code ever stops reproducing the set, it is re-frozen as `test_v2` and logged, never edited.
 - **Not yet frozen:** a character-level final test for the recogniser. The synthetic character test seeds (200,000+) have been reported several times, and EMNIST test was used once diagnostically (E7). A clean character test will come from the real sketches.
 - **Use:** no benchmark has been scored on `test_v1`. The first scoring run will be at the next milestone.
+
+## E14. WP10: dimension parsing and association (all synthetic)
+- **Commit:** merge of branch worktree-agent-a32defd466c2f7f70 (e75f23b) into main
+- **Dataset:** synthetic `annotated` drawings, development seeds 7400 and 8000, n=100 each (463 and 470 ground-truth annotations). Tuning used seeds 1000–1099 only. The frozen final test set (seeds ≥ 900000, `test_v1`) was not used.
+- **Command:** `python -m sketch2cad.annotate.bench_annotate --n 100 --seed <S>`
+- **Conditions:** an annotation counts as correct only if its reading status is ok, its association status is ok, and its kind, value and target are all right. Target: ≥ 85% at level 3 (end to end).
+- **Results (correct, seed 7400 / seed 8000):**
+
+| Level | Correct |
+|---|---|
+| Level 1, oracle text + oracle geometry | 0.905 / 0.949 |
+| Level 2, real text separator + oracle geometry | 0.145 / 0.234; only 34% / 43% of annotations found as text |
+| Level 3, end to end | 0.056 / 0.106 |
+
+- **Confident readings:** at level 1, readings marked ok are right 99.5% / 99.8%. At levels 2 and 3 they are right 77–85%. The main confident error is a lost decimal point ("293.5" read as "2935").
+- **Ambiguity handling:** at level 1 on seed 7400, 6.3% of readings are marked ambiguous, and the truth is among the listed alternatives in 25 of 29. Association never guesses: a target is set only when the association is ok.
+- **Calibration:** at level 1, confidence 0.6–0.95 is 98.5–100% accurate and below 0.4 is almost always wrong. At levels 2 and 3 it is only loosely calibrated.
+- **Context (string-level, not WP9's per-character metric):** '0' correct inside strings rose from 0.907 to 0.972 (seed 7400) and 0.819 to 0.990 (seed 8000). Context never broke an already-correct string.
+- **Reviewer check:** an independent re-run on seed 8000, n=15, gave 0.904 / 0.260 / 0.137 for levels 1 / 2 / 3, consistent with the agent's numbers. The new tests pass (63).
+- **Acceptance: the 85% end-to-end target is MISSED.** Parsing and association meet it when given perfect inputs (level 1). The bottleneck is WP8 text separation (word recall about 41%) and the loss of dimension lines and leaders in detection and separation; at level 3, diameters and radii almost never get a target. **WP10 stays open.** WP11 (constraint solver) may use only readings marked ok, and only as hard constraints when the association is also ok.
