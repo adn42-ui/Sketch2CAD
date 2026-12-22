@@ -23,18 +23,23 @@ from .dataset import load_cache
 from .recognise import CHARSET, REJECT_INDEX, CharRecogniser, index_to_label
 
 
-def predict_all(rec: CharRecogniser, d: dict, batch: int = 2048) -> np.ndarray:
+def predict_probs(rec: CharRecogniser, d: dict, batch: int = 2048) -> np.ndarray:
     out = []
     for i in range(0, len(d["labels"]), batch):
-        out.append(rec.predict_proba(d["patches"][i:i + batch], d["feats"][i:i + batch]).argmax(1))
+        out.append(rec.predict_proba(d["patches"][i:i + batch], d["feats"][i:i + batch]))
     return np.concatenate(out)
 
 
-def load_emnist_digits(root: str | Path) -> tuple[np.ndarray, np.ndarray] | None:
+def predict_all(rec: CharRecogniser, d: dict, batch: int = 2048) -> np.ndarray:
+    return predict_probs(rec, d, batch).argmax(1)
+
+
+def load_emnist_digits(root: str | Path, split: str = "test") -> tuple[np.ndarray, np.ndarray] | None:
     """EMNIST/MNIST-style digits from files already on disk, as (N, 28, 28) uint8 upright images + labels.
 
-    Looks for idx files (``emnist-digits-test-images-idx3-ubyte`` (.gz), ``t10k-images-idx3-ubyte``) anywhere
-    under ``root`` (the torchvision layout ``EMNIST/raw`` is found too). Returns None if none exist.
+    Looks for idx files (``emnist-digits-<split>-images-idx3-ubyte`` (.gz); for ``split="test"`` also
+    ``t10k-images-idx3-ubyte``) anywhere under ``root``. EMNIST stores images transposed; this undoes it.
+    Returns None if no files exist.
     """
     import gzip
 
@@ -45,8 +50,10 @@ def load_emnist_digits(root: str | Path) -> tuple[np.ndarray, np.ndarray] | None
     def read(p: Path) -> bytes:
         return gzip.open(p).read() if p.suffix == ".gz" else p.read_bytes()
 
-    for stem, lab, transpose in (("emnist-digits-test-images-idx3-ubyte", "emnist-digits-test-labels-idx1-ubyte", True),
-                                 ("t10k-images-idx3-ubyte", "t10k-labels-idx1-ubyte", False)):
+    cands = [(f"emnist-digits-{split}-images-idx3-ubyte", f"emnist-digits-{split}-labels-idx1-ubyte", True)]
+    if split == "test":
+        cands.append(("t10k-images-idx3-ubyte", "t10k-labels-idx1-ubyte", False))
+    for stem, lab, transpose in cands:
         for img in list(root.rglob(stem)) + list(root.rglob(stem + ".gz")):
             lp = img.with_name(lab + img.suffix)
             if not lp.exists():
@@ -59,18 +66,14 @@ def load_emnist_digits(root: str | Path) -> tuple[np.ndarray, np.ndarray] | None
     return None
 
 
-def eval_emnist(rec: CharRecogniser, root: str | Path, limit: int = 10000) -> dict | None:
-    """Accuracy on EMNIST digits: each 28x28 digit (white ink on black) is cropped to its ink box and fed
-    through the same patch normalisation. Reject predictions count as errors. Returns None if no data."""
+def emnist_to_crops(x: np.ndarray, rng: np.random.Generator | None = None, jitter: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Convert (N, 28, 28) white-on-black digits to recogniser inputs through ``crop_patch`` /
+    ``group_features`` (each digit is a one-box group). With ``jitter`` > 0 (training only) each ink box is
+    perturbed like an imperfect segmentation (``jitter_polygon``); evaluation uses jitter 0."""
     import cv2
 
-    from .recognise import crop_patch, group_features, make_polygon
+    from .recognise import crop_patch, group_features, jitter_polygon, make_polygon
 
-    got = load_emnist_digits(root)
-    if got is None:
-        return None
-    x, y = got
-    x, y = x[:limit], y[:limit]
     patches, feats = [], []
     for img in x:
         paper = (255 - img).astype(np.uint8)  # dark ink on light, like a page
@@ -83,32 +86,63 @@ def eval_emnist(rec: CharRecogniser, root: str | Path, limit: int = 10000) -> di
         box = make_polygon(np.array([(xs.min() + xs.max()) / 2 + 8.5, (ys.min() + ys.max()) / 2 + 8.5]),
                            np.array([1.0, 0.0]), np.array([0.0, -1.0]),
                            xs.max() - xs.min() + 3.0, ys.max() - ys.min() + 3.0)
+        if jitter > 0 and rng is not None:
+            box = jitter_polygon(box, rng, jitter)
         patches.append(crop_patch(pad, box))
         feats.append(group_features([box])[0])
-    probs = rec.predict_proba(np.array(patches), np.array(feats))
+    return np.array(patches), np.array(feats)
+
+
+def eval_emnist(rec: CharRecogniser, root: str | Path, limit: int = 10000) -> dict | None:
+    """Accuracy on the EMNIST digits *test* split (real handwritten digits written on forms; not
+    engineering-sketch data). Each digit is cropped to its ink box and run through the same patch
+    normalisation as training. Reports all-class accuracy (reject and letters count as errors) and
+    digit-only accuracy (argmax restricted to the ten digit classes), per digit, with top confusions."""
+    got = load_emnist_digits(root, "test")
+    if got is None:
+        return None
+    x, y = got
+    x, y = x[:limit], y[:limit]
+    patches, feats = emnist_to_crops(x)
+    probs = rec.predict_proba(patches, feats)
     pred = probs.argmax(1)
-    return {"n": len(y), "acc": float((pred == y).mean())}
+    pred_d = probs[:, :10].argmax(1)
+    conf = Counter((int(a), int(b)) for a, b in zip(y, pred) if a != b)
+    return {"n": len(y), "acc": float((pred == y).mean()), "acc_digit_only": float((pred_d == y).mean()),
+            "per_digit": [float((pred_d[y == c] == c).mean()) for c in range(10)],
+            "per_digit_all": [float((pred[y == c] == c).mean()) for c in range(10)],
+            "rejected": int((pred == REJECT_INDEX).sum()), "confusions": conf.most_common(10)}
 
 
 def report(rec: CharRecogniser, d: dict, emnist_dir: str | None = None) -> str:
     y, jit, src = d["labels"].astype(int), d["jit"], d["source"]
     t0 = time.time()
-    pred = predict_all(rec, d)
+    probs = predict_probs(rec, d)
+    pred = probs.argmax(1)
     infer_ms = (time.time() - t0) / len(y) * 1000
     is_char = y != REJECT_INDEX
     lines = []
     P = lines.append
     st = d["stats"]
-    P("Character recogniser baseline (held-out test seeds)")
+    P("Character recogniser baseline")
+    P("SECTION A: SYNTHETIC held-out test seeds (our own generator, handwriting.py glyphs; NOT real handwriting).")
+    P("SECTION B: EMNIST digits test split (NIST; real digits handwritten on forms; NOT engineering-sketch data,")
+    P("            NOT the project owner's handwriting; never used for training or model selection).")
+    P("No real engineering-sketch results exist yet.")
+    P("")
     P(f"model version {rec.meta['version']}, {rec.meta['parameters']} parameters, trained {rec.meta.get('train_seconds')}s on "
       f"{rec.meta.get('train_samples')} samples")
     P(f"test split: {st['drawings']} drawings + {st['glyph_pages']} glyph pages, {len(y)} crops "
       f"({int(is_char.sum())} characters, {int((~is_char).sum())} reject crops); drawings that fell back from "
       f"preprocess to the flat sketch: {st['fallback_to_sketch']}/{st['drawings']}")
     P("")
-    P("== Character accuracy (reject class excluded from the ground truth) ==")
+    P("== SECTION A: Character accuracy (reject class excluded from the ground truth) ==")
     sel = is_char
     P(f"all characters       {(pred[sel] == y[sel]).mean() * 100:6.2f}%  (n={int(sel.sum())})")
+    dg = y < 10
+    pd_ = probs[:, :10].argmax(1)
+    P(f"digits only, argmax restricted to digit classes  {(pd_[dg] == y[dg]).mean() * 100:6.2f}%  (n={int(dg.sum())}; "
+      f"all-class on the same digits {(pred[dg] == y[dg]).mean() * 100:.2f}%)")
     for name, m in (("exact GT boxes", jit == 0), ("jittered +-15% boxes", jit == 1)):
         s = sel & m
         P(f"  {name:22s} {(pred[s] == y[s]).mean() * 100:6.2f}%  (n={int(s.sum())})")
@@ -144,9 +178,16 @@ def report(rec: CharRecogniser, d: dict, emnist_dir: str | None = None) -> str:
     if emnist_dir:
         P("")
         r = eval_emnist(rec, emnist_dir)
-        P("== EMNIST digits ==")
-        P(f"no EMNIST/MNIST idx files found under {emnist_dir}; skipped (nothing is downloaded)" if r is None
-          else f"accuracy {r['acc'] * 100:.2f}% on {r['n']} digits")
+        P("== SECTION B: EMNIST digits test split (real handwritten digits from forms; not engineering sketches) ==")
+        if r is None:
+            P(f"no EMNIST idx files found under {emnist_dir}; skipped (nothing is downloaded)")
+        else:
+            P(f"{r['n']} digits. all-class accuracy {r['acc'] * 100:.2f}%  |  digit-only accuracy "
+              f"{r['acc_digit_only'] * 100:.2f}%  |  rejected as not-a-character: {r['rejected']}")
+            P("per-digit accuracy (digit-only): " + "  ".join(f"{c}: {a * 100:.1f}%" for c, a in enumerate(r["per_digit"])))
+            P("per-digit accuracy (all-class):  " + "  ".join(f"{c}: {a * 100:.1f}%" for c, a in enumerate(r["per_digit_all"])))
+            P("top confusions (true -> predicted, all-class): " + ", ".join(
+                f"{a}->{index_to_label(b)!r}: {n}" for (a, b), n in r["confusions"]))
     return "\n".join(lines)
 
 

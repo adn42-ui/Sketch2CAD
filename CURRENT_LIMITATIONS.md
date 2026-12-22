@@ -6,9 +6,9 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 
 | Limitation | Current performance |
 |---|---|
-| Synthetic handwriting recognition | 97.4% accuracy |
-| Real handwritten digits (EMNIST, unrestricted classes) | Approximately 52–53% accuracy |
-| Real handwritten digits (EMNIST, digit-restricted classification) | 69% accuracy |
+| Synthetic handwriting recognition (model v0.2, all classes) | 96.4% accuracy (v0.1: 97.4%; target 97.0%, not yet met); 98.4% when restricted to digits. Most errors are 0 vs O and x vs ×, which WP10 must resolve by context |
+| Real handwritten digits (EMNIST test, model v0.2, all classes) | 99.2% accuracy (v0.1: 53%) |
+| Real handwritten digits (EMNIST test, digit-restricted) | 99.2% accuracy (v0.1: 69%) |
 | Fully correct rectangular reconstruction | 42% on synthetic drawings |
 | Fully correct complex-shape reconstruction | 9% on synthetic drawings |
 | Valid complex-shape geometry | 97% on synthetic drawings |
@@ -16,7 +16,7 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 How these numbers were measured (the full history, with commits and conditions, is in [docs/EVALUATION_LOG.md](docs/EVALUATION_LOG.md)):
 
 - **Handwriting recognition** is single characters, cut from simulated photos using their known positions. The synthetic test drawings were never used in training.
-- **EMNIST** is the official NIST digits test set: 10,000 isolated digits written on forms by members of the public. These are real handwriting, but not engineering sketches and not the user's own handwriting. A retrained model that also learns from EMNIST's training digits is in progress, and this table will be updated when it is validated.
+- **EMNIST** is the official NIST digits test set: 10,000 isolated digits written on forms by members of the public. These are real handwriting, but not engineering sketches and not the user's own handwriting. Model v0.2 is trained on EMNIST's *training* digits too, so the high EMNIST score shows it has learned that dataset's style, not that it reads engineering handwriting. Real sketch accuracy is unmeasured (see E11 in the evaluation log).
 - **Reconstruction** runs on simulated photos of synthetic drawings. The overall width and height are given to the program (`--width-mm` and `--height-mm`). The program does not yet read the dimensions written on the drawing.
 - **"Fully correct"** means all of the following hold:
   - the outline has the right number of edges and arcs and is within 1 mm everywhere;

@@ -46,7 +46,7 @@ CHARSET = "0123456789.,\u00b0x\u00d7=-\u00d8RUPDNOWTm"
 REJECT = "<reject>"
 N_CLASSES = len(CHARSET) + 1  # last class is the reject class
 REJECT_INDEX = len(CHARSET)
-MODEL_VERSION = "0.1"
+MODEL_VERSION = "0.2"
 DEFAULT_MODEL = Path(__file__).resolve().parents[3] / "models" / "char_cnn.pt"
 
 

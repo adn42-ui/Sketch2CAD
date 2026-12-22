@@ -1,65 +1,74 @@
-Character recogniser baseline (held-out test seeds)
-model version 0.1, 433380 parameters, trained 1457.2s on 181324 samples
+Character recogniser baseline
+SECTION A: SYNTHETIC held-out test seeds (our own generator, handwriting.py glyphs; NOT real handwriting).
+SECTION B: EMNIST digits test split (NIST; real digits handwritten on forms; NOT engineering-sketch data,
+            NOT the project owner's handwriting; never used for training or model selection).
+No real engineering-sketch results exist yet.
+
+model version 0.2, 433380 parameters, trained 2027.3s on 211324 samples
 test split: 300 drawings + 300 glyph pages, 36182 crops (27831 characters, 8351 reject crops); drawings that fell back from preprocess to the flat sketch: 0/300
 
-== Character accuracy (reject class excluded from the ground truth) ==
-all characters        97.44%  (n=27831)
-  exact GT boxes          97.83%  (n=9277)
-  jittered +-15% boxes    97.25%  (n=18554)
-  rectified photo pages         98.24%  (n=15093)
-  glyph pages (handwriting.py)  96.50%  (n=12738)
-  drawings only (no glyph pages)  98.24%  (n=15093)
+== SECTION A: Character accuracy (reject class excluded from the ground truth) ==
+all characters        96.44%  (n=27831)
+digits only, argmax restricted to digit classes   98.40%  (n=16092; all-class on the same digits 95.59%)
+  exact GT boxes          97.38%  (n=9277)
+  jittered +-15% boxes    95.97%  (n=18554)
+  rectified photo pages         97.20%  (n=15093)
+  glyph pages (handwriting.py)  95.55%  (n=12738)
+  drawings only (no glyph pages)  97.20%  (n=15093)
 
 == Per-class accuracy ==
 char   n      acc
-'0'      1548  82.82%
-'1'      2286  99.04%
-'2'      1827  98.36%
-'3'      1482  98.85%
-'4'      1332  99.47%
+'0'      1548  72.55%
+'1'      2286  98.60%
+'2'      1827  97.21%
+'3'      1482  98.31%
+'4'      1332  98.20%
 '5'      2892  98.37%
-'6'      1266  97.95%
-'7'       903  98.89%
-'8'      1107  98.01%
-'9'      1449  99.31%
-'.'      1953  99.80%
-','       387  96.12%
-'°'      1050  99.90%
-'x'       486  88.48%
-'×'       369  86.45%
-'='       495  99.39%
-'-'       387  99.48%
-'Ø'      1272  98.58%
-'R'       729  99.18%
-'U'       855  99.65%
-'P'       885  99.44%
-'D'       603  98.84%
-'N'       585  98.63%
-'O'       360  80.56%
+'6'      1266  97.24%
+'7'       903  97.34%
+'8'      1107  97.20%
+'9'      1449  98.90%
+'.'      1953  99.13%
+','       387  96.90%
+'°'      1050  99.71%
+'x'       486  90.12%
+'×'       369  77.78%
+'='       495  98.79%
+'-'       387 100.00%
+'Ø'      1272  98.27%
+'R'       729  99.04%
+'U'       855  99.42%
+'P'       885  99.66%
+'D'       603  98.67%
+'N'       585  99.32%
+'O'       360  86.39%
 'W'       369 100.00%
-'T'       540  98.70%
-'m'       414 100.00%
+'T'       540  97.59%
+'m'       414  99.76%
 
 == Top confusions (true -> predicted, count) ==
-'0' -> 'O': 246
-'O' -> '0': 70
-'x' -> '×': 54
-'×' -> 'x': 50
-'5' -> '9': 14
-'2' -> '7': 12
-'6' -> '8': 11
-',' -> '.': 9
-'5' -> '6': 8
-'0' -> '8': 7
-'Ø' -> '9': 6
-'3' -> '1': 6
+'0' -> 'O': 390
+'×' -> 'x': 82
+'O' -> '0': 46
+'x' -> '×': 42
+'2' -> '7': 20
+'5' -> '9': 13
+'6' -> '8': 12
+'1' -> '7': 11
+'7' -> '1': 10
+'5' -> '6': 10
+'6' -> '5': 9
+'0' -> '8': 9
 
 == Reject class ('not a character') ==
-precision 0.9978  recall 0.9966  F1 0.9972  (tp 8323, fp 18, fn 28)
-  characters wrongly rejected, exact boxes: 5/9277
-  characters wrongly rejected, jittered boxes: 13/18554
+precision 0.9977  recall 0.9897  F1 0.9937  (tp 8265, fp 19, fn 86)
+  characters wrongly rejected, exact boxes: 3/9277
+  characters wrongly rejected, jittered boxes: 16/18554
 
-CPU inference: 0.266 ms per crop (batched, 36182 crops)
+CPU inference: 0.737 ms per crop (batched, 36182 crops)
 
-== EMNIST digits ==
-no EMNIST/MNIST idx files found under data/raw/emnist; skipped (nothing is downloaded)
+== SECTION B: EMNIST digits test split (real handwritten digits from forms; not engineering sketches) ==
+10000 digits. all-class accuracy 99.15%  |  digit-only accuracy 99.17%  |  rejected as not-a-character: 0
+per-digit accuracy (digit-only): 0: 99.0%  1: 98.7%  2: 99.3%  3: 99.5%  4: 99.1%  5: 99.2%  6: 99.5%  7: 99.4%  8: 99.1%  9: 99.0%
+per-digit accuracy (all-class):  0: 98.9%  1: 98.7%  2: 99.3%  3: 99.5%  4: 99.1%  5: 99.2%  6: 99.5%  7: 99.4%  8: 99.0%  9: 99.0%
+top confusions (true -> predicted, all-class): 4->'9': 7, 1->'2': 7, 0->'8': 5, 1->'7': 4, 9->'8': 3, 9->'4': 3, 2->'3': 3, 8->'9': 3, 0->'7': 3, 9->'7': 3

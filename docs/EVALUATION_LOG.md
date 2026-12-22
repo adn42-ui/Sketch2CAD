@@ -135,3 +135,36 @@ Rules:
 
   - By family: tabs 0%, notches 2.7%, rectangles within the varied set 19.6%.
   - By pen width: 28.6% under 0.9 mm, falling to 2.6% above 1.8 mm.
+
+## E11. WP9b: character recogniser v0.2 (EMNIST digits in training, real-handwriting augmentation)
+- **Commit:** dde2d17; model `models/char_cnn.pt` v0.2 (433,380 parameters, 1.75 MB)
+- **Dataset version:**
+  - Synthetic: same cache as E6. Train seeds 0–99,999 (181,324 crops), val seeds 100,000+ (26,705 crops), test seeds 200,000+ (36,182 crops).
+  - EMNIST digits **train** (official NIST release, 240,000 digits): a fixed random 10% slice (24,000, `default_rng(0)` permutation) is held out as validation. The other 216,000 form the training pool. Half of the pool is converted with ±15% box jitter, half with exact ink boxes. Validation is unjittered.
+  - Mix per epoch: all 181,324 synthetic crops plus 30,000 EMNIST digits drawn afresh each epoch (14.2% EMNIST, 211,324 samples), 9 epochs.
+  - Augmentation: stroke dilate/erode, affine plus elastic distortion, blur, gamma/contrast, noise. Synthetic crops also get a one-box group-feature view with probability 0.3, so "single box" does not mean "digit".
+- **Selection conditions:** model selection (epochs, EMNIST per-epoch count, synthetic subsampling) used the synthetic val split and the EMNIST train slice only. Three training runs were made: (1) full synthetic + 60k EMNIST per epoch, stopped after one epoch because it was too slow under machine load; (2) 100k synthetic + 35k EMNIST, 6 epochs, synthetic val all-class 96.17%; (3) the shipped run, synthetic val 96.58%, EMNIST val digit-only 99.25%. Run 3 was chosen on validation only. Training wall time 2027 s on CPU (run 2 had a starved first epoch from low process priority).
+- **Final test conditions:** the synthetic test split and the EMNIST test split were each run **once**, for the chosen model. EMNIST test had been used once before as a diagnostic (E7); see the note there. Digit-only accuracy means the argmax is restricted to the ten digit classes.
+- **Results, synthetic (our generator; not real handwriting), test seeds 200,000+:**
+
+| | v0.1 (E6) | v0.2 |
+|---|---|---|
+| All-class accuracy | 97.44% | 96.44% |
+| Digit-only accuracy | not reported | 98.40% |
+| Reject F1 | 0.997 | 0.994 |
+| '0' / 'O' / 'x' / '×' per-class | 82.8 / 80.6 / 88.5 / 86.5% | 72.6 / 86.4 / 90.1 / 77.8% |
+
+  Top confusions: 0->O (390), ×->x (82), O->0 (46), x->× (42).
+- **Results, EMNIST digits test (real handwriting on forms; not engineering sketches), 10,000 digits:**
+
+| | v0.1 (E7) | v0.2 |
+|---|---|---|
+| All-class accuracy | 53.3% | 99.15% |
+| Digit-only accuracy | 69.4% (first 3,000) | 99.17% |
+| Digits rejected as not-a-character | about 410 per 3,000 | 0 |
+
+  Per-digit digit-only accuracy is between 98.7% and 99.5%.
+- **Targets missed:** synthetic all-class accuracy is 96.44%, below the 97.0% target. The whole shortfall is the 0/O and x/× pairs, which are kept as separate classes on purpose (WP10 resolves them by context); with those four classes set aside the other classes are at or near v0.1 levels. Synthetic '0' got worse (72.6% vs 82.8%): the model separates real digits from synthetic letters by stroke style, and synthetic 0s resemble synthetic Os. Not tuned further; the next step is the context rule in WP10, not more data.
+- **Caveats:** the EMNIST number is on isolated, centred, form-written digits. It says little about messy engineering sketches, and the project owner's handwriting has not been measured.
+- **Reviewer's audit (Opus):** I reran the frozen v0.2 model once on the synthetic test split and once on EMNIST test, to reproduce the reported numbers. Both reproduce exactly (96.44% synthetic all-class; 99.15% / 99.17% EMNIST). No selection or tuning followed.
+- **Acceptance:** EMNIST targets met. **The synthetic all-class target (≥ 97.0%) is missed (96.44%)**, so WP9 stays open. v0.2 is shipped as the default model because it is far better on real handwriting. The remaining errors (0/O, x/×) must be resolved by context in WP10, and the target is re-checked then.
