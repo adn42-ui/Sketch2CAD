@@ -21,6 +21,16 @@ Everything here works in page pixels and knows nothing about what a stroke
   length, which is only a ~9 degree sweep, so they never qualify). Accepted
   arcs' points are removed and the search repeats. ``snap_lines_to_arcs`` then
   moves the ends of tangent lines (corner fillets) to the exact tangent points.
+* Corner fillets (``refit_corner_arcs``): an arc that sits between two
+  straight lines is re-estimated as the circle tangent to both lines whose
+  centreline best follows the ink (1 parameter along the corner bisector,
+  scored on the stroke's distance transform), which is not biased by thick
+  strokes. A fillet whose radius is below ``DRAWABLE_RADIUS_FACTOR`` stroke
+  widths cannot be told from a sharp corner and is replaced by one.
+* Short edges (``recover_short_segments``): chamfers, notch and tab edges are
+  shorter than the RANSAC minimum. Leftover skeleton paths that run from the
+  end of one found segment to the end of another are split into straight
+  pieces (Douglas-Peucker) and added as cut lines.
 
 Arc angle convention (``ArcSegment``): page pixels, y pointing DOWN. A point on
 the arc at angle ``a`` is ``(cx + r cos a, cy + r sin a)``. The angle is
@@ -36,7 +46,21 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.spatial import cKDTree
 from skimage.morphology import skeletonize
+
+#: A corner arc (or ground-truth arc) with a radius below this many stroke
+#: widths cannot be drawn distinguishably from a sharp corner.
+DRAWABLE_RADIUS_FACTOR = 2.0
+#: A straight chamfer replaces a fitted fillet only if it follows the ink better by this many
+#: stroke widths of mean distance-transform value (fillet and chamfer are nearly
+#: indistinguishable for tight corners of thick strokes).
+CHAMFER_MARGIN = 0.0
+#: An arc must bulge from its chord by at least this many stroke widths (a straight line must not
+#: pass as an arc).
+SAGITTA_W = 1.5
 
 
 @dataclass
@@ -253,8 +277,11 @@ def near_segments(pts: np.ndarray, segments: list[Segment], tol: float) -> np.nd
 
 
 def merge_collinear(segments: list[Segment], w: float, size: float, gap_frac: float = 0.08,
-                    offset_frac: float = 0.012, angle_tol: float = 5.0) -> list[Segment]:
-    """Join pieces of the same straight edge (split by pen skips or overshoots)."""
+                    offset_frac: float = 0.012, angle_tol: float = 5.0, veto=None) -> list[Segment]:
+    """Join pieces of the same straight edge (split by pen skips or overshoots).
+
+    ``veto(a, b)`` may forbid joining two pieces (e.g. when other linework
+    leaves the gap between them, as at a notch)."""
     segs = list(segments)
     offset_tol = max(2.5 * w, offset_frac * size)  # hand-drawn edges bow
     gap_tol = gap_frac * size
@@ -277,6 +304,8 @@ def merge_collinear(segments: list[Segment], w: float, size: float, gap_frac: fl
                 t_other = sorted(float((np.array(q) - p0) @ d) for q in (other.p0, other.p1))
                 gap = max(t_other[0] - base.length, -t_other[1], 0.0)
                 if gap > gap_tol:
+                    continue
+                if veto is not None and veto(a, b):
                     continue
                 pts = np.array([base.p0, base.p1, other.p0, other.p1], float)
                 weights = [base.length, base.length, other.length, other.length]
@@ -401,7 +430,7 @@ def _validate_arc(run: np.ndarray, cx: float, cy: float, r: float, rms: float, w
     line_rms = float(np.sqrt(np.mean(off**2)))
     chord = math.dist(arc.p0, arc.p1)
     sagitta = r * (1 - math.cos(math.radians(min(arc.sweep_deg, 180.0)) / 2))
-    if sagitta < max(1.5 * w, 0.04 * chord) or line_rms < 2.0 * rms + 0.25 * w:
+    if sagitta < max(SAGITTA_W * w, 0.04 * chord) or line_rms < 2.0 * rms + 0.25 * w:
         return None
     return arc
 
@@ -455,6 +484,8 @@ def find_arcs(pts: np.ndarray, w: float, size: float, rng: np.random.Generator, 
             span = float(np.ptp(np.unwrap(np.sort(ang))))
             if math.degrees(span) < 0.7 * min_sweep:  # near-straight runs (huge radius) carry no arc
                 continue
+            if r * (1 - math.cos(min(span, math.pi) / 2)) < 0.8 * max(SAGITTA_W * w, 0.04 * r * span):
+                continue  # (cannot pass the sagitta test: do not let it crowd out real arcs)
             scored.append((len(run), cx, cy, r, sa, key))
         scored.sort(key=lambda t: -t[0])
         accepted = None
@@ -559,3 +590,376 @@ def snap_lines_to_arcs(lines: list[Segment], arcs: list[ArcSegment], w: float) -
             lines[li] = Segment(new, ln.p1) if near_first else Segment(ln.p0, new)
             setattr(arc, end, ang % 360.0)
     return lines, arcs
+
+
+# --------------------------------------------------------------------------- #
+# Corner fillets: tangent-constrained radius fit
+# --------------------------------------------------------------------------- #
+
+
+def _line_intersection(a: Segment, b: Segment) -> np.ndarray | None:
+    p, q = np.array(a.p0), np.array(b.p0)
+    d, e = np.subtract(a.p1, a.p0), np.subtract(b.p1, b.p0)
+    m = np.array([d, -e]).T
+    if abs(np.linalg.det(m)) < 1e-9 * max(np.linalg.norm(d) * np.linalg.norm(e), 1e-9):
+        return None
+    t, _ = np.linalg.solve(m, q - p)
+    return p + t * d
+
+
+def _corner_geometry(P: np.ndarray, d1: np.ndarray, d2: np.ndarray, r: float):
+    """Fillet of radius ``r`` in the corner at ``P`` whose sides run along the unit
+    vectors ``d1`` and ``d2`` away from the corner. Returns (centre, T1, T2, start_deg,
+    end_deg) with the arc going through increasing angle from start to end."""
+    cos_t = float(np.clip(d1 @ d2, -1, 1))
+    theta = math.acos(cos_t)
+    u = d1 + d2
+    u = u / np.linalg.norm(u)
+    centre = P + u * (r / math.sin(theta / 2))
+    t = r / math.tan(theta / 2)
+    mid = math.atan2(-u[1], -u[0])
+    half = (math.pi - theta) / 2
+    return centre, P + d1 * t, P + d2 * t, math.degrees(mid - half) % 360.0, math.degrees(mid + half) % 360.0
+
+
+def fit_tangent_fillet(dt: np.ndarray, P: np.ndarray, d1: np.ndarray, d2: np.ndarray, r_max: float,
+                       tol: float = 0.0, n_r: int = 60, return_score: bool = False):
+    """Radius of the circle tangent to both sides of a corner that best follows the ink.
+
+    The circle is tangent to the lines through ``P`` along ``d1`` and ``d2``, so its centre
+    sits on the corner bisector and only the radius is free. Each candidate
+    radius is scored by the mean distance-transform value ``dt`` (distance to
+    the nearest paper pixel: highest on a stroke's centreline) along the
+    arc's middle 80 %. A thick stroke widens the ink symmetrically around the
+    centreline, so unlike a fit to the outline or the skeleton this is not
+    biased by the stroke width. Among radii within ``tol`` of the best score the median is
+    returned (with ``return_score`` also the best mean distance-transform value).
+    ``r`` = 0 is a sharp corner.
+    """
+    theta = math.acos(float(np.clip(d1 @ d2, -1, 1)))
+    s = (math.pi - theta)
+    ks = np.linspace(-0.4, 0.4, 13) * s
+    u = d1 + d2
+    u = u / np.linalg.norm(u)
+    mid = math.atan2(-u[1], -u[0])
+    ca, sa = np.cos(mid + ks), np.sin(mid + ks)
+    h, w = dt.shape
+    radii = np.linspace(0.0, r_max, n_r)
+    scores = np.empty(n_r)
+    for i, r in enumerate(radii):
+        c = P + u * (r / math.sin(theta / 2))
+        x = np.clip(np.rint(c[0] + r * ca).astype(int), 0, w - 1)
+        y = np.clip(np.rint(c[1] + r * sa).astype(int), 0, h - 1)
+        scores[i] = float(dt[y, x].mean())
+    best = scores.max()
+    ok = np.nonzero(scores >= best - tol)[0]
+    r_best = float(radii[ok[len(ok) // 2]])
+    return (r_best, float(best)) if return_score else r_best
+
+
+def fit_chamfer(dt: np.ndarray, P: np.ndarray, d1: np.ndarray, d2: np.ndarray, s_max: float,
+                n: int = 40) -> tuple[float, float]:
+    """Straight cut across a corner with equal legs ``s`` along ``d1`` and ``d2`` from ``P``,
+    whose connecting line best follows the ink (same score as ``fit_tangent_fillet``).
+    Returns (s, score). Equal legs keep the model as flexible as a fillet (one parameter),
+    so the two scores can be compared."""
+    h, w = dt.shape
+    ks = np.linspace(0.1, 0.9, 13)
+    best = (0.0, -1.0)
+    for sl in np.linspace(0.0, s_max, n)[1:]:
+        A, B = P + d1 * sl, P + d2 * sl
+        x = np.clip(np.rint(A[0] + (B[0] - A[0]) * ks).astype(int), 0, w - 1)
+        y = np.clip(np.rint(A[1] + (B[1] - A[1]) * ks).astype(int), 0, h - 1)
+        sc = float(dt[y, x].mean())
+        if sc > best[1]:
+            best = (float(sl), sc)
+    return best
+
+
+def refit_corner_arcs(lines: list[Segment], arcs: list[ArcSegment], ink: np.ndarray, w: float,
+                      size: float) -> tuple[list[Segment], list[ArcSegment]]:
+    """Re-estimate corner arcs as circles tangent to their two neighbouring lines.
+
+    An arc is a corner fillet if each of its ends has a line ending nearby and
+    running nearly tangent, the two lines are different and not parallel, and the arc's
+    sweep matches the turn between them. For those the radius is re-fitted
+    (``fit_tangent_fillet``) and the arc and the two line ends are moved to the exact
+    tangent construction. If the radius is below ``DRAWABLE_RADIUS_FACTOR`` stroke
+    widths the arc is dropped and the lines are joined at their intersection.
+    Other arcs (curved edges) are returned unchanged.
+    """
+    lines = list(lines)
+    if not arcs or len(lines) < 2:
+        return lines, list(arcs)
+    dt = cv2.distanceTransform((ink > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    out: list[ArcSegment] = []
+    for arc in arcs:
+        nb = []
+        for e_ang in (arc.start_deg, arc.end_deg):
+            E = np.array(arc.point_at(e_ang))
+            a = math.radians(e_ang)
+            tang = np.array([-math.sin(a), math.cos(a)])
+            best = None
+            for li, ln in enumerate(lines):
+                for which, q in ((0, ln.p0), (1, ln.p1)):
+                    dist = math.dist(q, E)
+                    if dist > arc.radius + 2.0 * w:
+                        continue
+                    d = np.subtract(ln.p1, ln.p0) / max(ln.length, 1e-9)
+                    if abs(float(d @ tang)) < math.cos(math.radians(35.0)):
+                        continue
+                    if best is None or dist < best[0]:
+                        best = (dist, li, which)
+            nb.append(best)
+        if nb[0] is None or nb[1] is None or nb[0][1] == nb[1][1]:
+            out.append(arc)
+            continue
+        (_, l1, w1), (_, l2, w2) = nb
+        L1, L2 = lines[l1], lines[l2]
+        P = _line_intersection(L1, L2)
+        if P is None:
+            out.append(arc)
+            continue
+        near1, far1 = (np.array(L1.p0), np.array(L1.p1)) if w1 == 0 else (np.array(L1.p1), np.array(L1.p0))
+        near2, far2 = (np.array(L2.p0), np.array(L2.p1)) if w2 == 0 else (np.array(L2.p1), np.array(L2.p0))
+        d1 = (far1 - near1) / max(np.linalg.norm(far1 - near1), 1e-9)
+        d2 = (far2 - near2) / max(np.linalg.norm(far2 - near2), 1e-9)
+        theta = math.degrees(math.acos(float(np.clip(d1 @ d2, -1, 1))))
+        if not 25.0 <= theta <= 165.0 or abs(arc.sweep_deg - (180.0 - theta)) > 65.0:
+            out.append(arc)
+            continue
+        if np.linalg.norm(P - near1) > 3 * arc.radius + 4 * w or np.linalg.norm(P - near2) > 3 * arc.radius + 4 * w:
+            out.append(arc)
+            continue
+        half = math.radians(theta) / 2
+        r_geom = 0.9 * min(np.linalg.norm(far1 - P), np.linalg.norm(far2 - P)) * math.tan(half)
+        r_max = min(1.8 * arc.radius + 2 * w, r_geom)
+        r, score = fit_tangent_fillet(dt, P, d1, d2, r_max, tol=0.06 * w, return_score=True)
+        # A chamfer drawn with a pen can be mistaken for a short arc: if a straight cut
+        # across the corner follows the ink clearly better than the best fillet, it is one.
+        far_ok = 0.9 * min(np.linalg.norm(far1 - P), np.linalg.norm(far2 - P))
+        s_ch, ch_score = fit_chamfer(dt, P, d1, d2, min(far_ok, 2.0 * arc.radius + 2 * w))
+        if ch_score > score + CHAMFER_MARGIN * w and s_ch * np.linalg.norm(d1 - d2) >= 2.5 * w:
+            A, B = P + d1 * s_ch, P + d2 * s_ch
+            lines[l1] = Segment((float(A[0]), float(A[1])), (float(far1[0]), float(far1[1])))
+            lines[l2] = Segment((float(B[0]), float(B[1])), (float(far2[0]), float(far2[1])))
+            lines.append(Segment((float(A[0]), float(A[1])), (float(B[0]), float(B[1]))))
+            continue
+        if r < DRAWABLE_RADIUS_FACTOR * w:
+            lines[l1] = Segment((float(P[0]), float(P[1])), (float(far1[0]), float(far1[1])))
+            lines[l2] = Segment((float(P[0]), float(P[1])), (float(far2[0]), float(far2[1])))
+            continue  # a sharp corner instead of an arc
+        centre, T1, T2, a0, a1 = _corner_geometry(P, d1, d2, r)
+        lines[l1] = Segment((float(T1[0]), float(T1[1])), (float(far1[0]), float(far1[1])))
+        lines[l2] = Segment((float(T2[0]), float(T2[1])), (float(far2[0]), float(far2[1])))
+        out.append(ArcSegment((float(centre[0]), float(centre[1])), float(r), float(a0), float(a1)))
+    return lines, out
+
+
+# --------------------------------------------------------------------------- #
+# Short edges: skeleton paths that bridge the ends of found segments
+# --------------------------------------------------------------------------- #
+
+
+def _douglas_peucker(path: np.ndarray, eps: float) -> list[int]:
+    keep = [0, len(path) - 1]
+    stack = [(0, len(path) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        a, b = path[i], path[j]
+        ab = b - a
+        n = np.linalg.norm(ab)
+        seg = path[i + 1:j]
+        if n < 1e-9:
+            d = np.linalg.norm(seg - a, axis=1)
+        else:
+            d = np.abs((seg - a) @ np.array([-ab[1], ab[0]])) / n
+        k = int(np.argmax(d))
+        if d[k] > eps:
+            m = i + 1 + k
+            keep.append(m)
+            stack.extend([(i, m), (m, j)])
+    return sorted(keep)
+
+
+def _longest_path(pts: np.ndarray, link: float) -> np.ndarray:
+    """Ordered points along the longest geodesic path of a point cloud (8-connected skeleton)."""
+    tree = cKDTree(pts)
+    pairs = tree.query_pairs(link, output_type="ndarray")
+    if len(pairs) == 0:
+        return pts[:1]
+    dist = np.linalg.norm(pts[pairs[:, 0]] - pts[pairs[:, 1]], axis=1)
+    n = len(pts)
+    g = coo_matrix((dist, (pairs[:, 0], pairs[:, 1])), shape=(n, n)).tocsr()
+    d0 = dijkstra(g, directed=False, indices=0)
+    d0[~np.isfinite(d0)] = -1
+    a = int(np.argmax(d0))
+    da, pred = dijkstra(g, directed=False, indices=a, return_predecessors=True)
+    da[~np.isfinite(da)] = -1
+    b = int(np.argmax(da))
+    path = [b]
+    while path[-1] != a:
+        path.append(int(pred[path[-1]]))
+    return pts[path[::-1]]
+
+
+def gap_is_occupied(a: Segment, b: Segment, short: list[Segment], w: float) -> bool:
+    """True if one of the ``short`` edges leaves the gap between two collinear segments
+    ``a`` and ``b`` (the nearest ends of the pair), i.e. the gap is a notch, not a pen skip."""
+    ends = min(((np.array(p), np.array(q)) for p in (a.p0, a.p1) for q in (b.p0, b.p1)),
+               key=lambda pq: np.linalg.norm(pq[0] - pq[1]))
+    tol = 3.0 * w
+    for s in short:
+        for p in (s.p0, s.p1):
+            for e, other in ((ends[0], a), (ends[1], b)):
+                if np.linalg.norm(np.array(p) - e) < tol:
+                    d_ang = abs(s.angle_deg - other.angle_deg) % 180
+                    if min(d_ang, 180 - d_ang) > 15:
+                        return True
+    return False
+
+
+def recover_short_segments(pts: np.ndarray, segments: list[Segment], arcs: list[ArcSegment], w: float,
+                           size: float) -> list[Segment]:
+    """Cut lines shorter than the RANSAC minimum (chamfers, notch and tab edges).
+
+    ``pts`` are the skeleton points left after arcs were taken out. Points
+    that belong to the found ``segments`` are removed; what remains is grouped
+    into connected pieces. A piece is kept only if its two ends both lie next to
+    the ends of two *different* found segments/arcs (so wobble beside a long edge, spurs and
+    isolated noise are ignored) and its ends are at least ``2.5 w`` apart (shorter
+    than that cannot be told from the rounded join of two strokes). The piece is
+    simplified into straight edges (Douglas-Peucker) whose corners are
+    the intersections of their fitted lines.
+    """
+    if len(pts) < 6 or not segments:
+        return []
+    tol = max(1.5, 0.75 * w)
+    rest = pts[~near_segments(pts, segments, tol + 1.0)]
+    if len(rest) < 5:
+        return []
+    nodes, owner = [], []
+    for i, s in enumerate(segments):
+        nodes += [s.p0, s.p1]
+        owner += [i, i]
+    for k, a in enumerate(arcs):
+        nodes += [a.p0, a.p1]
+        owner += [len(segments) + k] * 2
+    nodes = np.array(nodes, float)
+    owner = np.array(owner)
+    node_tree = cKDTree(nodes)
+    anchor = 2.5 * w + 3.0
+    n_comp, lab = connected_components(
+        _radius_graph(rest, 1.5 + 1e-6), directed=False)
+    out: list[Segment] = []
+    for c in range(n_comp):
+        cp = rest[lab == c]
+        if len(cp) < 4:
+            continue
+        path = _longest_path(cp, 1.5 + 1e-6)
+        if len(path) < 3:
+            continue
+        ends = (path[0], path[-1])
+        near = []
+        for e in ends:
+            idx = node_tree.query_ball_point(e, anchor)
+            if not idx:
+                near = None
+                break
+            near.append(idx)
+        if near is None:
+            continue
+        # nearest pair of anchor nodes (one per end) that belong to different segments/arcs
+        best = None
+        for i0 in near[0]:
+            for i1 in near[1]:
+                if owner[i0] == owner[i1]:
+                    continue
+                dd = math.dist(nodes[i0], nodes[i1])
+                if best is None or dd < best[0]:
+                    best = (dd, i0, i1)
+        if best is None or best[0] < 2.5 * w:
+            continue  # not between two different edges, or too short to tell from a stroke join
+        if len(path) < 0.3 * best[0]:
+            continue
+        n0 = sorted({int(owner[k]) for k in near[0]})
+        n1 = sorted({int(owner[k]) for k in near[1]})
+        out += _path_to_segments(path, w, [segments[k] for k in n0 if k < len(segments)],
+                                 [segments[k] for k in n1 if k < len(segments)])
+    return out
+
+
+def _radius_graph(pts: np.ndarray, link: float):
+    tree = cKDTree(pts)
+    pairs = tree.query_pairs(link, output_type="ndarray")
+    n = len(pts)
+    if len(pairs) == 0:
+        return coo_matrix((n, n)).tocsr()
+    return coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)).tocsr()
+
+
+def _extend_to_anchor(seg: Segment, end: int, anchors: list[Segment], w: float) -> Segment:
+    """Move one end of a short piece to where it meets the line of a neighbouring
+    found segment (the found long segments stop a little short of the true corner)."""
+    p = np.array(seg.p1 if end else seg.p0)
+    best = None
+    for a in anchors:
+        d_ang = abs(a.angle_deg - seg.angle_deg) % 180
+        if min(d_ang, 180 - d_ang) < 15:
+            continue
+        X = _line_intersection(seg, a)
+        if X is None:
+            continue
+        dist = float(np.linalg.norm(X - p))
+        if dist <= 3.5 * w and (best is None or dist < best[0]):
+            best = (dist, X)
+    if best is None:
+        return seg
+    X = (float(best[1][0]), float(best[1][1]))
+    return Segment(seg.p0, X) if end else Segment(X, seg.p1)
+
+
+def _path_to_segments(path: np.ndarray, w: float, anchors0: list[Segment] | None = None,
+                      anchors1: list[Segment] | None = None) -> list[Segment]:
+    keep = _douglas_peucker(path, max(1.5, 0.75 * w))
+    pieces = []
+    for i, j in zip(keep[:-1], keep[1:]):
+        pieces.append(path[i:j + 1])
+    segs = []
+    for pc in pieces:
+        trim = int(min(0.25 * len(pc), 0.4 * w))
+        core = pc[trim:len(pc) - trim] if len(pc) - 2 * trim >= 3 else pc
+        c, d = fit_line(core)
+        t0, t1 = (pc[0] - c) @ d, (pc[-1] - c) @ d
+        segs.append(Segment(tuple(map(float, c + t0 * d)), tuple(map(float, c + t1 * d))))
+    # corners: intersect consecutive pieces
+    for k in range(len(segs) - 1):
+        P = _line_intersection(segs[k], segs[k + 1])
+        if P is None:
+            continue
+        a, b = segs[k], segs[k + 1]
+        if np.linalg.norm(P - np.array(a.p1)) < 2.5 * w and np.linalg.norm(P - np.array(b.p0)) < 2.5 * w:
+            segs[k] = Segment(a.p0, (float(P[0]), float(P[1])))
+            segs[k + 1] = Segment((float(P[0]), float(P[1])), b.p1)
+    if segs:
+        segs[0] = _extend_to_anchor(segs[0], 0, anchors0 or [], w)
+        segs[-1] = _extend_to_anchor(segs[-1], 1, anchors1 or [], w)
+    anchors = (anchors0 or []) + (anchors1 or [])
+    return [s for s in segs if s.length >= 1.5 * w and not _collinear_with_any(s, anchors, w)]
+
+
+def _collinear_with_any(seg: Segment, anchors: list[Segment], w: float) -> bool:
+    """A piece lying on the line of a neighbouring segment is a pen skip or the stub of a
+    bend line meeting the outline, not a new edge."""
+    mid = (np.array(seg.p0) + np.array(seg.p1)) / 2
+    for a in anchors:
+        d_ang = abs(a.angle_deg - seg.angle_deg) % 180
+        if min(d_ang, 180 - d_ang) > 12:
+            continue
+        p = np.array(a.p0)
+        d = np.subtract(a.p1, a.p0) / max(a.length, 1e-9)
+        if abs(float((mid - p) @ np.array([-d[1], d[0]]))) < 2.0 * w:
+            return True
+    return False

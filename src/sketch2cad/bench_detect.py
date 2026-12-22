@@ -16,16 +16,27 @@ Match rules (each ground-truth feature matches at most one detection):
              Arcs are a scored kind only when the ground truth contains arcs;
              otherwise the number of predicted arcs is reported as false
              positives.
+             Don't-care rule: a ground-truth arc whose radius is below
+             ``DRAWABLE_RADIUS_FACTOR`` (2) x the detected stroke width (in
+             page px) cannot be drawn distinguishably from a sharp corner. It
+             counts neither as a hit nor as a miss, and a predicted arc whose
+             centre is within the usual tolerance of such an arc (any radius)
+             is not a false positive. The number excluded is reported.
+
+Ground truth cut lines are the outline segments plus the straight edges of
+non-slot cutouts (rectangular cutouts); their corner arcs are ground-truth
+arcs. Obround cutouts (two arcs) are ground-truth slots.
 
 Command line::
 
-    python -m sketch2cad.bench_detect --n 100
+    python -m sketch2cad.bench_detect --n 100 [--shapes classic|varied]
 """
 
 from __future__ import annotations
 
 import argparse
 import math
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -37,7 +48,10 @@ from .geometry import Arc, FlatPattern
 from .preprocess import PaperNotFound, preprocess
 from .render import RenderInfo, make_render_info
 from .sketchify import sketchify
-from .synthetic import generate_pattern
+from .synthetic import GeneratorConfig, generate_pattern
+
+#: Ground-truth arcs below this many stroke widths of radius are "don't care".
+DRAWABLE_RADIUS_FACTOR = 2.0
 
 
 @dataclass
@@ -77,6 +91,13 @@ def ground_truth_in_page(pattern: FlatPattern, frame: PageFrame) -> Detections:
             r = arcs[0].radius * frame.px_per_mm
             angle = math.degrees(math.atan2(c1[1] - c0[1], c1[0] - c0[0])) % 180
             gt.slots.append(Slot(((c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2), math.dist(c0, c1) + 2 * r, 2 * r, angle))
+            continue
+        for seg in loop.segments:  # rectangular cutout: edges are cut lines, corners are arcs
+            if isinstance(seg, Arc):
+                gt.arcs.append(ArcSegment(frame.px(seg.center.x, seg.center.y), seg.radius * frame.px_per_mm,
+                                          (-seg.end_angle) % 360.0, (-seg.start_angle) % 360.0))
+            else:
+                gt.cut_lines.append(Segment(frame.px(seg.start.x, seg.start.y), frame.px(seg.end.x, seg.end.y)))
     return gt
 
 
@@ -164,9 +185,9 @@ KINDS = {
 }
 
 
-def score_sample(seed: int, i: int) -> dict:
+def score_sample(seed: int, i: int, shapes: str = "classic") -> dict:
     rng = np.random.default_rng([seed, i])
-    pattern = generate_pattern(rng)
+    pattern = generate_pattern(rng, GeneratorConfig.varied() if shapes == "varied" else None)
     info = make_render_info(pattern, 4.0, margin_mm=float(rng.uniform(15, 40)))
     sketch, style = sketchify(pattern, info, rng)
     photo, _, _ = photograph(sketch, rng)
@@ -177,14 +198,32 @@ def score_sample(seed: int, i: int) -> dict:
         return row
     row["ok"] = True
     frame = PageFrame(info, result.page.shape[1] / sketch.shape[1], result.page.shape[0] / sketch.shape[0])
+    t0 = time.perf_counter()
     det = detect(result.mask)
+    row["time"] = time.perf_counter() - t0
     gt = ground_truth_in_page(pattern, frame)
     for kind, (attr, fn) in KINDS.items():
         preds, gts = getattr(det, attr), getattr(gt, attr)
         m, errs = _match(preds, gts, fn, frame.px_per_mm)
         row[kind] = {"tp": m, "pred": len(preds), "gt": len(gts), "errs": errs}
-    m, errs = _match(det.arcs, gt.arcs, _arc_match, frame.px_per_mm)
-    row["arc"] = {"tp": m, "pred": len(det.arcs), "gt": len(gt.arcs), "errs": errs}
+    ppm = frame.px_per_mm
+    cutoff = DRAWABLE_RADIUS_FACTOR * det.stroke_width
+    gt_arcs = [a for a in gt.arcs if a.radius >= cutoff]
+    dont_care = [a for a in gt.arcs if a.radius < cutoff]
+    m, errs = _match(det.arcs, gt_arcs, _arc_match, ppm)
+    # predicted arcs not matched to a drawable arc but sitting on a don't-care one are ignored
+    pairs = sorted((e, i, j) for i, p in enumerate(det.arcs) for j, g in enumerate(gt_arcs)
+                   if (e := _arc_match(p, g, ppm)) is not None)
+    used = set()
+    used_g = set()
+    for _, i, j in pairs:
+        if i not in used and j not in used_g:
+            used.add(i)
+            used_g.add(j)
+    ignored = sum(1 for i, p in enumerate(det.arcs) if i not in used and any(
+        math.dist(p.center, g.center) / ppm <= max(1.5, 0.3 * g.radius / ppm) for g in dont_care))
+    row["arc"] = {"tp": m, "pred": len(det.arcs) - ignored, "gt": len(gt_arcs), "errs": errs,
+                  "excluded": len(dont_care), "ignored": ignored}
     return row
 
 
@@ -213,17 +252,23 @@ def summarise(rows: list[dict]) -> str:
         lines.append(f"  {ink:<8} precision {tp / max(pred, 1):.3f}  recall {tp / max(gt, 1):.3f}")
     arc_gt = sum(r["arc"]["gt"] for r in ok)
     arc_pred = sum(r["arc"]["pred"] for r in ok)
-    if arc_gt:
+    excl = sum(r["arc"]["excluded"] for r in ok)
+    ign = sum(r["arc"]["ignored"] for r in ok)
+    if arc_gt or excl:
         tp = sum(r["arc"]["tp"] for r in ok)
         errs = [e for r in ok for e in r["arc"]["errs"]]
         p = tp / arc_pred if arc_pred else float("nan")
-        rc = tp / arc_gt
-        f1 = 2 * p * rc / (p + rc) if arc_pred and (p + rc) else float("nan")
+        rc = tp / arc_gt if arc_gt else float("nan")
+        f1 = 2 * p * rc / (p + rc) if arc_pred and arc_gt and (p + rc) else float("nan")
         lines.append(f"{'arc':<10} {arc_gt:>5} {arc_pred:>5} {p:>10.3f} {rc:>8.3f} {f1:>6.3f} "
                      f"{(np.mean(errs) if errs else float('nan')):>12.3f}")
+        lines.append(f"arcs: {excl} ground-truth arcs with radius < {DRAWABLE_RADIUS_FACTOR:g} x stroke width "
+                     f"excluded (don't care); {ign} predicted arcs on them ignored")
     else:
         lines.append(f"arcs: no ground-truth arcs; predicted {arc_pred} "
                      f"({arc_pred / max(len(ok), 1):.3f} false positives per drawing)")
+    times = [r["time"] for r in ok]
+    lines.append(f"mean detect() time per drawing: {np.mean(times) * 1000:.0f} ms")
     return "\n".join(lines)
 
 
@@ -231,8 +276,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Benchmark feature detection on synthetic photos.")
     parser.add_argument("--n", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1000)
+    parser.add_argument("--shapes", choices=("classic", "varied"), default="classic")
     args = parser.parse_args(argv)
-    print(summarise([score_sample(args.seed, i) for i in range(args.n)]))
+    print(summarise([score_sample(args.seed, i, args.shapes) for i in range(args.n)]))
 
 
 if __name__ == "__main__":

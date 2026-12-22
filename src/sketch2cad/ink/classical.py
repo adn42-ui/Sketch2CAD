@@ -66,6 +66,37 @@ def _try_hole(pts: np.ndarray, w: float, size: float, comp: np.ndarray) -> Circl
     return Circle((cx, cy), r)
 
 
+#: Below this end radius (in stroke widths) a stroke hides the shape of the ends: no verdict, so
+#: the candidate stays a slot (calibrated on the generator: rectangles start at about 2.5).
+SLOT_VERDICT_R = 2.75
+
+
+def _has_round_ends(pts: np.ndarray, center: np.ndarray, direction: np.ndarray, half: float,
+                    radius: float, box: np.ndarray) -> bool:
+    """Do the ends of a stadium candidate look semicircular rather than square?
+
+    A rectangle, sharp or with small corner radii, has points beyond the
+    semicircle (up to 0.41 r outside it) and its bounding-box corners lie on the
+    ink; an obround's corners are empty (0.41 r from the nearest ink point).
+    Two measures, both relative to the end radius ``r`` (calibrated on the
+    synthetic generator: obrounds give p90 <= 0.08, corners >= 0.39; rectangles
+    p90 >= 0.09 and corners <= 0.34 almost always):
+
+    * p90 of the distance of the end-cap points from the end circles,
+    * mean distance of the four bounding-box corners to the nearest ink point
+      (the more telling of the two: 0.41 for an ideal obround, 0 for a sharp rectangle).
+    """
+    t = (pts - center) @ direction
+    cap = np.abs(t) > half
+    if cap.sum() < 4:
+        return True
+    ends = np.outer(np.sign(t[cap]) * half, direction) + center
+    dev = np.abs(np.hypot(*(pts[cap] - ends).T) - radius)
+    p90 = float(np.percentile(dev, 90)) / radius
+    corner = float(np.mean([np.min(np.hypot(*(pts - b).T)) for b in box])) / radius
+    return corner >= 0.40 or (corner >= 0.36 and p90 <= 0.2) or (p90 <= 0.1 and corner >= 0.3)
+
+
 def _try_slot(pts: np.ndarray, w: float, size: float) -> Slot | None:
     if len(pts) < 20:
         return None
@@ -82,6 +113,10 @@ def _try_slot(pts: np.ndarray, w: float, size: float) -> Slot | None:
         return None
     if angular_coverage(pts, cx, cy) < 0.8:  # must be (nearly) closed
         return None
+    if radius >= SLOT_VERDICT_R * w and not _has_round_ends(pts, np.array([cx, cy]), direction, half, radius, np.array(
+            cv2.boxPoints(((cx, cy), (rw, rh), ang)))):
+        # (A stroke that thick relative to the end radius hides the ends' shape: no verdict.)
+        return None  # straight ends: a rectangular cutout, left to the line/arc path
     return Slot((float(cx), float(cy)), float(length), float(width), math.degrees(a) % 180.0)
 
 
