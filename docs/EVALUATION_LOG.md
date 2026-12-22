@@ -290,3 +290,38 @@ Rules:
   - Known gaps: rounded-rectangle cutouts with large corner radius are still read as slots. A chamfer erased by a pen skip cannot be recovered. The fillet/chamfer threshold is a trade-off.
   - Reviewer check: re-runs of varied 8100, varied 8200 and classic 7000 reproduced the numbers exactly. A duplicated function was removed. Full suite: 480 passed.
 - **Acceptance:** these fixes have no numeric target of their own (they come from the E10 failure analysis). The headline metric was not changed.
+
+## E17. WP11 constraint solver, opt-in (all synthetic)
+- **Commit:** merge 147f5f7 (branch commit 18697d8, based on c7ccfc5)
+- **Dataset:** SYNTHETIC annotated drawings, generator `GeneratorConfig.annotated()`, development seeds 7400 and 8000, n=100 each. Tuning used seeds 1000–1099 only. The frozen test set (seeds ≥ 900000) was not used.
+- **Command:** `python -m sketch2cad.bench_solve --n 100 --seed {7400,8000} --front {gt,clean,photo} --corruptions`
+- **Conditions:** dimensions come from the ground truth, so solver results are an **upper bound**, not end-to-end accuracy. Fronts: `gt` = detections from ground truth plus noise; `clean` = photo chain without drawn annotations; `photo` = annotated photos with `detect(separate=True)`. The solver is off by default.
+- **Results, fully correct (a = solver off, width given; a0 = solver off, no scale; b = solver with scale from dimensions; bw = solver with width also given):**
+
+| Front | Seed | a | a0 | b | bw |
+|---|---|---|---|---|---|
+| gt | 7400 | 64.0 | 0.0 | 64.0 | 65.0 |
+| gt | 8000 | 73.0 | 1.0 | 77.0 | 77.0 |
+| clean | 7400 | 14.0 | 0.0 | 14.0 | 15.3 |
+| clean | 8000 | 20.0 | 0.0 | 20.0 | 20.4 |
+| photo | 7400 | 1.0 | 0.0 | 1.0 | 1.2 |
+| photo | 8000 | 3.0 | 0.0 | 3.0 | 3.6 |
+
+  - Scale from dimensions (gt): median error 0.05%, p90 about 0.5%.
+  - Bend direction and angle from notes: 100% on gt, versus 44–47% when assumed up/90.
+  - Corruptions (gt, seeds 7400 / 8000), fully correct and reported:
+
+| Corruption | Fully correct (7400 / 8000) | Reported (7400 / 8000) | Notes |
+|---|---|---|---|
+| Noise N(0, 0.3 mm) on every dimension | 27% / 34% | 40% / 42% | silent and distorted > 1 mm: 6% / 3% |
+| One value ×10 | 43% / 51% | 100% | never applied |
+| Two targets swapped (n = 57 / 48 drawings with a swappable pair) | 46% / 56% | 95% / 90% | |
+| One dimension dropped | 44% / 50% | 100% | |
+| Candidate with wrong best value | 44% / 52% | 100% | candidate applied as hard constraint 0 of 100 |
+
+- **Verification by orchestrator:** gt front on both seeds reproduced exactly; clean 8000 spot check (n=30) gave 13.3% / 13.8%; solver-off `bench_reconstruct` classic seed 7000 (n=100) is byte-identical to main (45.9% fully correct); full test suite 514 passed.
+- **Status: the WP11 target (≥ 70% fully correct with annotations) is met only on gt seed 8000.** It is missed on gt seed 7400 and on all photo fronts. **WP11 remains OPEN.**
+  - With width given, the solver does not raise fully correct over the current pipeline (within about ±1.3 points). Its gains are scale from dimensions, bend notes, exact diameters, and diagnostics.
+  - WP10 inputs (case d) were not run.
+  - Remaining failures are detection problems (lost sub-drawable corners, missed holes), which the solver cannot restore.
+  - A 0.3 mm misread within tolerance is applied silently and roughly halves fully correct. WP10 readings must be accurate before integration.
