@@ -272,18 +272,8 @@ def _loop_polygon(loop) -> np.ndarray:
 
 
 def _gt_to_detections(pattern: FlatPattern, frame: PageFrame):
-    gt = ground_truth_in_page(pattern, frame)  # boundary lines/arcs, bends, holes, slots
-    for loop in pattern.cutouts:
-        arcs = [s for s in loop.segments if isinstance(s, Arc)]
-        if len(arcs) == 2:
-            continue  # obround slot: already a Slot
-        for seg in loop.segments:
-            if isinstance(seg, Arc):
-                gt.arcs.append(ArcSegment(frame.px(seg.center.x, seg.center.y), seg.radius * frame.px_per_mm,
-                                          (-seg.end_angle) % 360.0, (-seg.start_angle) % 360.0))
-            else:
-                gt.cut_lines.append(Segment(frame.px(seg.start.x, seg.start.y), frame.px(seg.end.x, seg.end.y)))
-    return gt
+    # Boundary and rectangular-cutout lines/arcs, bends, holes, slots (obround cutouts).
+    return ground_truth_in_page(pattern, frame)
 
 
 def _perturb(det: Detections, rng) -> Detections:
