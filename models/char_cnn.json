@@ -1,17 +1,34 @@
 {
-  "version": "0.1",
+  "version": "0.2",
   "charset": "0123456789.,°x×=-ØRUPDNOWTm",
   "reject_index": 27,
   "input_size": 32,
   "n_feats": 4,
   "parameters": 433380,
-  "epochs": 12,
+  "epochs": 9,
   "seed": 0,
-  "train_samples": 181324,
-  "train_seconds": 1457.2,
-  "val": {
-    "acc_all": 0.9743119478225708,
-    "acc_chars": 0.9672801494598389
+  "train_samples": 211324,
+  "train_seconds": 2027.3,
+  "data_mix": {
+    "synthetic_per_epoch": 181324,
+    "emnist_digits_per_epoch": 30000,
+    "emnist_fraction": 0.142,
+    "emnist_train_pool": 216000,
+    "emnist_val_held_out": 24000,
+    "emnist_test_used_for_training_or_selection": false,
+    "augmentation": "thickness dilate/erode, affine+elastic, blur, gamma/contrast, noise, 30% single-box feature view for synthetic crops"
+  },
+  "val_synthetic": {
+    "acc_all": 0.9658116698265076,
+    "acc_chars": 0.9583698511123657,
+    "acc_digit_only": 0.9887257218360901,
+    "reject_f1": 0.9941415785191211
+  },
+  "val_emnist_train_slice": {
+    "acc_all": 0.9922916889190674,
+    "acc_chars": 0.9922916889190674,
+    "acc_digit_only": 0.9924583435058594,
+    "reject_f1": null
   },
   "train_stats": {
     "split": "train",

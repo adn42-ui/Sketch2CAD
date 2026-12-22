@@ -102,3 +102,21 @@ def test_emnist_hook_skips_without_data(tmp_path):
     if not R.DEFAULT_MODEL.exists():
         pytest.skip("no model")
     assert eval_emnist(R.CharRecogniser.load(), tmp_path) is None
+
+
+def test_emnist_crops_and_augment():
+    import torch
+
+    from sketch2cad.annotate.bench_chars import emnist_to_crops
+    from sketch2cad.annotate.train import _augment
+
+    x = np.zeros((3, 28, 28), np.uint8)
+    x[:, 4:24, 10:18] = 255
+    p, f = emnist_to_crops(x, np.random.default_rng(0), 0.15)
+    assert p.shape == (3, R.PATCH, R.PATCH) and f.shape == (3, R.N_FEATS)
+    p0, f0 = emnist_to_crops(x)
+    assert np.allclose(f0[:, 1:3], [1.0, 0.0])  # a lone digit is a one-box group
+    g = torch.Generator().manual_seed(0)
+    xb = torch.from_numpy(p0).float().div(255).unsqueeze(1)
+    y, ff = _augment(xb, torch.from_numpy(f0), torch.ones(3, dtype=torch.bool), g)
+    assert y.shape == xb.shape and float(y.min()) >= 0 and float(y.max()) <= 1 and torch.isfinite(ff).all()
