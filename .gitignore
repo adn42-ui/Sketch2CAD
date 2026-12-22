@@ -36,3 +36,7 @@ Thumbs.db
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# Real photos and labels: private, never commit (see docs/real_data.md)
+data/real/*
+!data/real/README.md

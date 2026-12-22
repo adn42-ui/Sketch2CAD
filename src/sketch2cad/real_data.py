@@ -1,0 +1,795 @@
+"""Real photos of hand-drawn sketches, their ground-truth DXFs, and the tools to label them.
+
+Layout (everything under ``data/real/`` is git-ignored: the photos are private)::
+
+    data/real/index.json            list of entries (see ``Entry``)
+    data/real/<id>/photo_1.jpg ...  the photos of ONE sketch
+    data/real/<id>/draft.dxf        what ``convert`` made from the photo (a starting point to correct)
+    data/real/<id>/draft_check.jpg  the draft drawn over the rectified photo
+    data/real/<id>/truth.dxf        the corrected drawing = ground truth (you create this)
+    data/real/<id>/truth_overlay.jpg  truth drawn over the rectified photo, to eyeball mistakes
+
+Commands::
+
+    python -m sketch2cad.real_data add photo1.jpg photo2.jpg --id s001 --width-mm 200 --height-mm 120
+    python -m sketch2cad.real_data validate [ID]
+    python -m sketch2cad.real_data list
+    python -m sketch2cad.real_data stats
+
+Method of the overlay
+---------------------
+The photo is rectified with the normal preprocessing (page corners -> flat page). A DXF is in mm and
+knows nothing about the page, so a similarity transform (uniform scale, rotation, translation; no
+mirroring) from the DXF's coordinates to rectified page pixels is fitted: the DXF's cut outline is
+sampled densely and the transform minimises the mean (truncated) distance from those samples to the
+nearest ink pixel. The fit is started from several guesses (the scale and rotation the draft was
+built with, the four 90 degree turns, the ink's centre) and refined with Nelder-Mead. The fit residual
+is reported: a large one means the DXF does not match the drawing (or the photo could not be read).
+Only a similarity is fitted, so a wrong dimension shows up as a visible mismatch, which is the point.
+
+For the loader used by benchmarks see ``load_index`` and ``load_truth``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import shutil
+import sys
+import tempfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+from scipy.optimize import minimize
+from scipy.spatial import cKDTree
+
+from .convert import _read_image, convert_detailed
+from .dxf_import import DxfImportError, load_dxf
+from .geometry import Arc, FlatPattern, Line, Loop
+from .preprocess import PaperNotFound, preprocess
+from .reconstruct import ReconstructOptions
+
+DEFAULT_ROOT = Path("data/real")
+INDEX_NAME = "index.json"
+STATUSES = ("draft", "labelled", "verified")
+PENS = ("pencil", "pen", "marker", "other")
+PAPERS = ("plain", "graph", "lined", "other")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_PHOTO_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+
+
+class RealDataError(ValueError):
+    """The index or an entry is invalid, or an operation cannot be done. The message says how to fix it."""
+
+
+# --------------------------------------------------------------------------- #
+# Index entries
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class Entry:
+    """One sketch. Paths are relative to the data root (e.g. ``s001/photo_1.jpg``)."""
+
+    id: str
+    photos: list[str]
+    truth: str  # path of the ground-truth DXF; may not exist yet while status is "draft"
+    thickness: float  # sheet thickness in mm
+    pen: str  # one of PENS
+    paper: str  # one of PAPERS
+    has_dimensions: bool  # dimensions / notes written on the sketch
+    notes: str = ""
+    status: str = "draft"  # one of STATUSES
+    drawn_by: str | None = None  # free text, optional
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        if d["drawn_by"] is None:
+            del d["drawn_by"]
+        return d
+
+    @property
+    def folder(self) -> str:
+        return self.id
+
+
+_REQUIRED = {
+    "id": str, "photos": list, "truth": str, "thickness": (int, float), "pen": str, "paper": str,
+    "has_dimensions": bool, "notes": str, "status": str,
+}
+
+
+def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
+    """Return a list of problems with one raw index entry (empty = fine)."""
+    if not isinstance(d, dict):
+        return [f"{where}: must be an object, got {type(d).__name__}"]
+    name = f"{where} '{d['id']}'" if isinstance(d.get("id"), str) else where
+    problems: list[str] = []
+    for key, typ in _REQUIRED.items():
+        if key not in d:
+            problems.append(f"{name}: missing field '{key}'")
+        elif (isinstance(d[key], bool) and typ is not bool) or not isinstance(d[key], typ):
+            problems.append(f"{name}: '{key}' must be {_type_name(typ)}, got {type(d[key]).__name__}")
+    extra = set(d) - set(_REQUIRED) - {"drawn_by"}
+    if extra:
+        problems.append(f"{name}: unknown field(s) {sorted(extra)}")
+    if problems:
+        return problems
+    if not _ID_RE.match(d["id"]):
+        problems.append(f"{name}: id must be letters, digits, '-' or '_' and start with a letter or digit")
+    if not d["photos"] or not all(isinstance(p, str) and p for p in d["photos"]):
+        problems.append(f"{name}: 'photos' must be a non-empty list of file paths")
+    if not d["thickness"] > 0:
+        problems.append(f"{name}: thickness must be > 0 mm")
+    if d["pen"] not in PENS:
+        problems.append(f"{name}: pen must be one of {list(PENS)}, got {d['pen']!r}")
+    if d["paper"] not in PAPERS:
+        problems.append(f"{name}: paper must be one of {list(PAPERS)}, got {d['paper']!r}")
+    if d["status"] not in STATUSES:
+        problems.append(f"{name}: status must be one of {list(STATUSES)}, got {d['status']!r}")
+    if "drawn_by" in d and d["drawn_by"] is not None and not isinstance(d["drawn_by"], str):
+        problems.append(f"{name}: 'drawn_by' must be text or null")
+    return problems
+
+
+def _type_name(typ) -> str:
+    if isinstance(typ, tuple):
+        return " or ".join(t.__name__ for t in typ)
+    return typ.__name__
+
+
+def entry_from_dict(d: dict) -> Entry:
+    problems = validate_entry_dict(d)
+    if problems:
+        raise RealDataError("; ".join(problems))
+    return Entry(id=d["id"], photos=list(d["photos"]), truth=d["truth"], thickness=float(d["thickness"]),
+                 pen=d["pen"], paper=d["paper"], has_dimensions=d["has_dimensions"], notes=d["notes"],
+                 status=d["status"], drawn_by=d.get("drawn_by"))
+
+
+def index_path(root: str | Path = DEFAULT_ROOT) -> Path:
+    return Path(root) / INDEX_NAME
+
+
+def load_index(root: str | Path = DEFAULT_ROOT, *, check_files: bool = False) -> list[Entry]:
+    """Read and validate ``<root>/index.json``. A missing index is an empty list.
+
+    All problems found are reported together in one ``RealDataError``. With ``check_files`` the photos
+    must exist, and the truth file must exist for labelled / verified entries.
+    """
+    path = index_path(root)
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise RealDataError(f"{path} is not valid JSON ({e}); fix it by hand or restore a backup") from e
+    if not isinstance(raw, list):
+        raise RealDataError(f"{path} must contain a JSON list of entries")
+    problems: list[str] = []
+    ids: set[str] = set()
+    for i, d in enumerate(raw):
+        problems += validate_entry_dict(d, f"entry #{i}")
+        if isinstance(d, dict) and isinstance(d.get("id"), str):
+            if d["id"] in ids:
+                problems.append(f"entry '{d['id']}': duplicate id")
+            ids.add(d["id"])
+    if problems:
+        raise RealDataError(f"{path} has problems:\n  " + "\n  ".join(problems))
+    entries = [entry_from_dict(d) for d in raw]
+    if check_files:
+        for e in entries:
+            for p in e.photos:
+                if not (Path(root) / p).is_file():
+                    problems.append(f"entry '{e.id}': photo {p} is missing")
+            if e.status != "draft" and not (Path(root) / e.truth).is_file():
+                problems.append(f"entry '{e.id}': status is {e.status!r} but {e.truth} is missing")
+        if problems:
+            raise RealDataError(f"{path} refers to missing files:\n  " + "\n  ".join(problems))
+    return entries
+
+
+def save_index(entries: list[Entry], root: str | Path = DEFAULT_ROOT) -> None:
+    path = index_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps([e.to_dict() for e in entries], indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_truth(entry: Entry, root: str | Path = DEFAULT_ROOT) -> FlatPattern:
+    """The ground-truth pattern of an entry (raises if the DXF is missing or unusable)."""
+    path = Path(root) / entry.truth
+    if not path.is_file():
+        raise RealDataError(f"{entry.id}: {entry.truth} does not exist yet")
+    return _load_pattern(path, entry.thickness)[0]
+
+
+def _load_pattern(path: Path, thickness: float) -> tuple[FlatPattern, list[str]]:
+    try:
+        res = load_dxf(path)
+    except (DxfImportError, OSError) as e:
+        raise RealDataError(f"{path.name} cannot be read as a flat pattern ({e}). Save it as a DXF "
+                            "(R2010 or later, ASCII) from your CAD program") from e
+    except ValueError as e:
+        if "no thickness available" not in str(e):
+            raise RealDataError(f"{path.name} cannot be read as a flat pattern: {e}") from e
+        try:
+            res = load_dxf(path, thickness=thickness)
+        except (DxfImportError, ValueError, OSError) as e2:
+            raise RealDataError(f"{path.name} cannot be read as a flat pattern: {e2}") from e2
+        res.warnings.insert(0, f"the DXF has no thickness stored (a CAD program dropped it): used {thickness:g} mm "
+                               "from the index")
+    return res.pattern, res.warnings
+
+
+# --------------------------------------------------------------------------- #
+# Describing a pattern
+# --------------------------------------------------------------------------- #
+
+
+def shape_family(p: FlatPattern) -> str:
+    """Coarse outline class: rectangle, rounded/chamfered rectangle, L-shape, notched/T/U shape, complex.
+
+    Counted from the boundary's corners (arc ends excluded): a rectangle has no reflex corner, an L has
+    one, T / U / notched / tabbed shapes have two, anything with more is "complex".
+    """
+    segs = p.boundary.segments
+    lines = [s for s in segs if isinstance(s, Line)]
+    arcs = [s for s in segs if isinstance(s, Arc)]
+    poly = np.array([[q.x, q.y] for q in p.boundary.ordered_points(arc_samples=8)])
+    area = 0.5 * float(np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]))
+    sign = 1.0 if area >= 0 else -1.0  # +1 = counter-clockwise
+    # reflex corners between consecutive straight pieces (arc joins are smooth, so not counted)
+    n = len(segs)
+    reflex = 0
+    for i in range(n):
+        a, b = segs[i], segs[(i + 1) % n]
+        if isinstance(a, Line) and isinstance(b, Line):
+            v1 = (a.end.x - a.start.x, a.end.y - a.start.y)
+            v2 = (b.end.x - b.start.x, b.end.y - b.start.y)
+            if sign * (v1[0] * v2[1] - v1[1] * v2[0]) < -1e-9:  # turning against the winding = reflex
+                reflex += 1
+    if reflex == 0:
+        if not arcs and len(lines) == 4:
+            return "rectangle"
+        return "rounded rectangle" if arcs and not [s for s in lines if _slanted(s)] else "chamfered rectangle"
+    if reflex == 1:
+        return "L-shape"
+    if reflex <= 4:
+        return "notched / T / U"
+    return "complex"
+
+
+def _slanted(s: Line) -> bool:
+    dx, dy = abs(s.end.x - s.start.x), abs(s.end.y - s.start.y)
+    return min(dx, dy) > 1e-6 * max(dx, dy, 1.0)
+
+
+def describe(p: FlatPattern) -> dict:
+    """Dimensions and feature counts of a pattern."""
+    pts = p.boundary.ordered_points(arc_samples=32)
+    xs, ys = [q.x for q in pts], [q.y for q in pts]
+    return {
+        "width_mm": max(xs) - min(xs),
+        "height_mm": max(ys) - min(ys),
+        "family": shape_family(p),
+        "holes": len(p.holes),
+        "cutouts": len(p.cutouts),
+        "bends": len(p.bends),
+        "arcs": sum(isinstance(s, Arc) for s in p.boundary.segments),
+        "thickness": p.thickness,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Overlay: fit a similarity from DXF mm to rectified page px
+# --------------------------------------------------------------------------- #
+
+
+def _loop_points(loop: Loop) -> np.ndarray:
+    pts = loop.ordered_points(arc_samples=24)
+    a = np.array([[q.x, q.y] for q in pts], float)
+    return np.vstack([a, a[:1]])
+
+
+def _circle_points(cx: float, cy: float, r: float, n: int = 48) -> np.ndarray:
+    t = np.linspace(0, 2 * math.pi, n + 1)
+    return np.column_stack([cx + r * np.cos(t), cy + r * np.sin(t)])
+
+
+def pattern_polylines(p: FlatPattern) -> dict[str, list[np.ndarray]]:
+    """The pattern as mm polylines: ``cut`` (outline, cutouts, holes) and ``bend``."""
+    cut = [_loop_points(p.boundary)] + [_loop_points(c) for c in p.cutouts]
+    cut += [_circle_points(h.center.x, h.center.y, h.radius) for h in p.holes]
+    bend = [np.array([[b.start.x, b.start.y], [b.end.x, b.end.y]], float) for b in p.bends]
+    return {"cut": cut, "bend": bend}
+
+
+def _densify(poly: np.ndarray, step: float) -> np.ndarray:
+    out = []
+    for a, b in zip(poly[:-1], poly[1:]):
+        n = max(1, int(math.ceil(np.linalg.norm(b - a) / step)))
+        out.append(a + (b - a) * (np.arange(n) / n)[:, None])
+    out.append(poly[-1:])
+    return np.vstack(out)
+
+
+@dataclass
+class Alignment:
+    """px = scale * R(theta) @ (x, -y) + t  (the -y turns y-up mm into y-down pixels)."""
+
+    scale: float  # px per mm
+    theta: float  # radians
+    tx: float
+    ty: float
+    residual_px: float = 0.0  # median distance of the outline to the nearest ink pixel
+    inlier_frac: float = 0.0  # share of the outline within a few stroke widths of ink
+
+    def apply(self, pts_mm: np.ndarray) -> np.ndarray:
+        c, s = math.cos(self.theta), math.sin(self.theta)
+        x, y = pts_mm[:, 0], -pts_mm[:, 1]
+        return np.column_stack([self.scale * (c * x - s * y) + self.tx, self.scale * (s * x + c * y) + self.ty])
+
+    @property
+    def residual_mm(self) -> float:
+        return self.residual_px / self.scale if self.scale else float("inf")
+
+
+def _sample_dt(dt: np.ndarray, px: np.ndarray, cap: float) -> np.ndarray:
+    h, w = dt.shape
+    x = px[:, 0].astype(np.float32)
+    y = px[:, 1].astype(np.float32)
+    v = cv2.remap(dt, x.reshape(-1, 1), y.reshape(-1, 1), cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                  borderValue=cap).ravel()
+    return np.minimum(v, cap)
+
+
+def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: float | None = None,
+                  rotation_deg: float | None = None) -> Alignment:
+    """Best-fit similarity from the pattern (mm) to the ink mask (page px). See the module docstring."""
+    h, w = ink_mask.shape[:2]
+    dt = cv2.distanceTransform((ink_mask == 0).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32)
+    pts = np.vstack([_densify(c, 1.5) for c in pattern_polylines(pattern)["cut"]])
+    if len(pts) > 3000:
+        pts = pts[:: int(math.ceil(len(pts) / 3000))]
+    centre_mm = pts.mean(axis=0)
+    ys, xs = np.nonzero(ink_mask)
+    if xs.size == 0:
+        raise RealDataError("no ink found on the rectified page: cannot align the drawing")
+    ink_c = np.array([xs.mean(), ys.mean()])
+    ink_box_c = np.array([(xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2])
+    ink_w, ink_h = float(np.ptp(xs)) + 1, float(np.ptp(ys)) + 1
+    ext = np.ptp(pts, axis=0) + 1e-6
+
+    # Backward term: ink pixels should lie near the drawing too (stops a small copy sitting on any stroke).
+    allpts = np.vstack([_densify(c, 1.5) for c in pattern_polylines(pattern)["cut"] + pattern_polylines(pattern)["bend"]])
+    if len(allpts) > 4000:
+        allpts = allpts[:: int(math.ceil(len(allpts) / 4000))]
+    ink_xy = np.column_stack([xs, ys]).astype(np.float64)
+    if len(ink_xy) > 1500:
+        ink_xy = ink_xy[np.random.default_rng(0).choice(len(ink_xy), 1500, replace=False)]
+    # the part cannot be much bigger than the ink, nor tiny compared with it (see cost)
+
+    def make(params) -> Alignment:
+        s, th, tx, ty = params
+        return Alignment(abs(s), th, tx, ty)
+
+    def box_scale(th: float) -> float:
+        swap = abs(math.sin(th)) > 0.7
+        return min(ink_w / (ext[1] if swap else ext[0]), ink_h / (ext[0] if swap else ext[1]))
+
+    def cost(params, cap: float) -> float:
+        a = make(params)
+        sb = box_scale(a.theta)
+        if not (0.3 * sb <= a.scale <= 1.15 * sb):
+            return cap * (1.0 + abs(math.log(a.scale / sb)))
+        fwd = float(_sample_dt(dt, a.apply(pts), cap).mean())
+        d, _ = cKDTree(a.apply(allpts)).query(ink_xy)
+        return fwd + 0.5 * float(np.minimum(d, cap).mean())
+
+    def start_for(a0: Alignment, c_px: np.ndarray) -> list[float]:
+        # put the pattern's centroid on c_px
+        probe = Alignment(a0.scale, a0.theta, 0.0, 0.0).apply(centre_mm[None, :])[0]
+        return [a0.scale, a0.theta, c_px[0] - probe[0], c_px[1] - probe[1]]
+
+    thetas = [k * math.pi / 2 for k in range(4)]
+    if rotation_deg is not None:
+        thetas += [math.radians(rotation_deg) + k * math.pi / 2 for k in range(4)]
+    cands = []
+    for th in thetas:
+        s_box = box_scale(th)
+        scales = [s_box * f for f in (0.45, 0.6, 0.75, 0.9, 1.0)]
+        if px_per_mm:
+            scales += [px_per_mm * f for f in (0.9, 1.0, 1.1)]  # the draft's scale, if it was right
+        for s in scales:
+            for c_px in (ink_c, ink_box_c):
+                p0 = start_for(Alignment(s, th, 0, 0), c_px)
+                cands.append((cost(p0, 80.0), p0))
+    cands.sort(key=lambda t: t[0])
+    best = None
+    seen: set[tuple] = set()
+    n_runs = 0
+    for _, p0 in cands:
+        if n_runs >= 6:
+            break
+        key = (round(p0[1] / (math.pi / 8)), round(math.log(p0[0]) / 0.2), round(p0[2] / 60), round(p0[3] / 60))
+        if key in seen:
+            continue
+        seen.add(key)
+        n_runs += 1
+        x = np.array(p0)
+        for cap in (80.0, 40.0, 20.0):
+            r = minimize(cost, x, args=(cap,), method="Nelder-Mead",
+                         options={"xatol": 1e-3, "fatol": 1e-4, "maxiter": 600,
+                                  "initial_simplex": _simplex(x)})
+            x = r.x
+        c = cost(x, 20.0)
+        if best is None or c < best[0]:
+            best = (c, x)
+    a = make(best[1])
+    d = _sample_dt(dt, a.apply(pts), 1e6)
+    stroke = max(2.0, 0.003 * max(h, w))
+    a.residual_px = float(np.median(d))
+    a.inlier_frac = float(np.mean(d < 2 * stroke))
+    return a
+
+
+def _simplex(x: np.ndarray) -> np.ndarray:
+    steps = np.array([0.03 * x[0], 0.02, 8.0, 8.0])
+    sim = [x]
+    for i in range(4):
+        y = x.copy()
+        y[i] += steps[i]
+        sim.append(y)
+    return np.array(sim)
+
+
+def draw_overlay(page: np.ndarray, pattern: FlatPattern, a: Alignment, label: str = "") -> np.ndarray:
+    """Pattern drawn over the (faded) rectified page: cut lines red, bends green, with a caption."""
+    img = cv2.addWeighted(page, 0.55, np.full_like(page, 255), 0.45, 0)
+    polys = pattern_polylines(pattern)
+    for color, key, thick in (((0, 0, 230), "cut", 2), ((0, 150, 0), "bend", 2)):
+        for poly in polys[key]:
+            pts = np.round(a.apply(poly) * 16).astype(np.int32).reshape(-1, 1, 2)
+            cv2.polylines(img, [pts], False, color, thick, cv2.LINE_AA, shift=4)
+    cap = f"{label}  fit: median gap {a.residual_mm:.1f} mm, {100 * a.inlier_frac:.0f}% of outline on ink"
+    cv2.rectangle(img, (0, 0), (img.shape[1], 30), (255, 255, 255), -1)
+    cv2.putText(img, cap, (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.putText(img, "red = cut, green = bend", (8, img.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                (0, 0, 160), 1, cv2.LINE_AA)
+    return img
+
+
+def _write_jpg(path: Path, img: np.ndarray) -> None:
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:
+        raise RealDataError(f"could not encode {path.name}")
+    buf.tofile(str(path))
+
+
+def write_overlay(photo: Path, pattern: FlatPattern, out: Path, label: str, *, px_per_mm: float | None = None,
+                  rotation_deg: float | None = None) -> Alignment:
+    """Rectify the photo, fit the pattern onto it and write the overlay JPEG. Returns the alignment."""
+    pre = preprocess(_read_image(photo))
+    a = fit_alignment(pattern, pre.mask, px_per_mm=px_per_mm, rotation_deg=rotation_deg)
+    _write_jpg(out, draw_overlay(pre.page, pattern, a, label))
+    return a
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
+
+DRAFT_META = "draft_meta.json"
+
+
+def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, width_mm: float | None = None,
+               height_mm: float | None = None, thickness: float = 1.0, pen: str = "pen", paper: str = "plain",
+               has_dimensions: bool = True, notes: str = "", drawn_by: str | None = None,
+               log=print) -> Entry:
+    """Copy photos into ``<root>/<id>/``, make a draft DXF from the first readable one and index the sketch."""
+    root = Path(root)
+    entries = load_index(root)
+    if any(e.id == sketch_id for e in entries):
+        raise RealDataError(f"id '{sketch_id}' is already in the index; pick another id")
+    new = {"id": sketch_id, "photos": [f"{sketch_id}/photo_{i + 1}.jpg" for i in range(len(photos))],
+           "truth": f"{sketch_id}/truth.dxf", "thickness": thickness, "pen": pen, "paper": paper,
+           "has_dimensions": has_dimensions, "notes": notes, "status": "draft"}
+    if drawn_by:
+        new["drawn_by"] = drawn_by
+    problems = validate_entry_dict(new)
+    if not photos:
+        problems.append("give at least one photo")
+    for p in photos:
+        if not Path(p).is_file():
+            problems.append(f"photo not found: {p}")
+        elif Path(p).suffix.lower() not in _PHOTO_EXT:
+            problems.append(f"{p}: not an image file type ({', '.join(sorted(_PHOTO_EXT))})")
+    if problems:
+        raise RealDataError("; ".join(problems))
+    folder = root / sketch_id
+    if folder.exists():
+        raise RealDataError(f"{folder} already exists but '{sketch_id}' is not in the index; move it away or pick another id")
+
+    folder.mkdir(parents=True)
+    try:
+        names = []
+        for i, src in enumerate(photos):
+            img = _read_image(Path(src))
+            dst = folder / f"photo_{i + 1}.jpg"
+            if Path(src).suffix.lower() in (".jpg", ".jpeg"):
+                shutil.copyfile(src, dst)  # keep the original bytes (EXIF etc.)
+            else:
+                _write_jpg(dst, img)
+            names.append(dst.name)
+        entry = entry_from_dict({**new, "photos": [f"{sketch_id}/{n}" for n in names]})
+
+        opts = ReconstructOptions(width_mm=width_mm, height_mm=height_mm, thickness=thickness)
+        made = False
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in names:
+                try:
+                    r = convert_detailed(folder / n, opts, tmp)
+                except (PaperNotFound, FileNotFoundError) as e:
+                    log(f"warning: {n}: could not use this photo ({e})")
+                    continue
+                if r.pattern is None:
+                    log(f"warning: {n}: no draft could be built ({'; '.join(r.warnings)})")
+                    continue
+                shutil.copyfile(r.out / "part.dxf", folder / "draft.dxf")
+                a = fit_alignment(r.pattern, r.pre.mask, px_per_mm=r.rec.px_per_mm, rotation_deg=r.rec.rotation_deg)
+                _write_jpg(folder / "draft_check.jpg", draw_overlay(r.pre.page, r.pattern, a, "DRAFT"))
+                (folder / DRAFT_META).write_text(json.dumps(
+                    {"photo": n, "px_per_mm": r.rec.px_per_mm, "rotation_deg": r.rec.rotation_deg}, indent=2) + "\n",
+                    encoding="utf-8")
+                for w in r.warnings:
+                    log(f"warning: {w}")
+                made = True
+                break
+        if not made:
+            log("No draft DXF could be made. The photos are saved: either retake the photo (see docs/real_data.md) or "
+                f"draw {entry.truth} from scratch in your CAD program using the layers CUT / BEND_UP / BEND_DOWN / BEND_NOTES.")
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    save_index(entries + [entry], root)
+    return entry
+
+
+@dataclass
+class ValidationReport:
+    id: str
+    ok: bool
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    info: dict = field(default_factory=dict)
+    alignment: Alignment | None = None
+
+
+def validate_entry(root: str | Path, entry: Entry, *, write_overlays: bool = True) -> ValidationReport:
+    """Check ``truth.dxf`` of one entry. Does not touch the index (see ``validate_ids``)."""
+    root = Path(root)
+    rep = ValidationReport(entry.id, False)
+    truth = root / entry.truth
+    if not truth.is_file():
+        rep.errors.append(f"{entry.truth} does not exist yet: open draft.dxf in a CAD program, correct it and save it "
+                          f"as {truth.name} in {truth.parent}")
+        return rep
+    try:
+        pattern, warns = _load_pattern(truth, entry.thickness)
+    except RealDataError as e:
+        rep.errors.append(str(e))
+        return rep
+    rep.warnings += [w for w in warns if not w.startswith("validate:")]
+    problems = pattern.validate()
+    if problems:
+        rep.errors += [f"not a valid flat pattern: {p}" for p in problems]
+        return rep
+    rep.info = describe(pattern)
+    if abs(pattern.thickness - entry.thickness) > 1e-6:
+        rep.warnings.append(f"thickness in the DXF ({pattern.thickness:g} mm) differs from the index "
+                            f"({entry.thickness:g} mm)")
+    if rep.info["bends"] == 0:
+        rep.warnings.append("no bend lines in the truth (fine for a flat plate; otherwise they are on the wrong layer)")
+    if not write_overlays:
+        rep.ok = True
+        return rep
+
+    # which photo, and what we know about how the draft was built
+    meta = {}
+    mp = root / entry.id / DRAFT_META
+    if mp.is_file():
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            meta = {}
+    cand = [meta.get("photo")] if meta.get("photo") else []
+    cand += [Path(p).name for p in entry.photos if Path(p).name not in cand]
+    for name in cand:
+        photo = root / entry.id / name
+        if not photo.is_file():
+            continue
+        try:
+            rep.alignment = write_overlay(photo, pattern, root / entry.id / "truth_overlay.jpg",
+                                          f"TRUTH ({entry.id})", px_per_mm=meta.get("px_per_mm"),
+                                          rotation_deg=meta.get("rotation_deg"))
+            break
+        except PaperNotFound as e:
+            rep.warnings.append(f"{name}: page not found, no overlay from this photo ({e})")
+        except (FileNotFoundError, RealDataError) as e:
+            rep.warnings.append(f"{name}: no overlay ({e})")
+    else:
+        rep.warnings.append("truth_overlay.jpg was not written (no usable photo)")
+    a = rep.alignment
+    if a is not None:
+        rep.info["fit_gap_mm"] = a.residual_mm
+        rep.info["fit_on_ink"] = a.inlier_frac
+        if a.inlier_frac < 0.5:
+            rep.warnings.append(f"only {100 * a.inlier_frac:.0f}% of the outline lies on the drawn lines: open "
+                                "truth_overlay.jpg and look for a wrong dimension, a missing feature or a shifted part")
+    rep.ok = True
+    return rep
+
+
+def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verified: bool = False) -> list[ValidationReport]:
+    """Validate the given entries (all that have a truth.dxf if None) and update their status."""
+    root = Path(root)
+    entries = load_index(root)
+    by_id = {e.id: e for e in entries}
+    if ids:
+        for i in ids:
+            if i not in by_id:
+                raise RealDataError(f"no entry with id '{i}' (see 'list')")
+        todo = [by_id[i] for i in ids]
+    else:
+        todo = entries
+    reports = []
+    for e in todo:
+        if not ids and not (root / e.truth).is_file():
+            continue
+        rep = validate_entry(root, e)
+        reports.append(rep)
+        if rep.ok:
+            if mark_verified:
+                e.status = "verified"
+            elif e.status == "draft":
+                e.status = "labelled"
+    save_index(entries, root)
+    return reports
+
+
+def _fmt_report(r: ValidationReport) -> str:
+    lines = [f"{r.id}: {'OK' if r.ok else 'FAILED'}"]
+    if r.info:
+        i = r.info
+        lines.append(f"  {i['family']}, {i['width_mm']:.1f} x {i['height_mm']:.1f} mm, thickness {i['thickness']:g} mm")
+        lines.append(f"  holes {i['holes']}, cutouts {i['cutouts']}, bends {i['bends']}, boundary arcs {i['arcs']}")
+        if "fit_gap_mm" in i:
+            lines.append(f"  overlay fit: median gap {i['fit_gap_mm']:.1f} mm, {100 * i['fit_on_ink']:.0f}% of outline "
+                         "on ink (see truth_overlay.jpg)")
+    lines += [f"  error: {e}" for e in r.errors]
+    lines += [f"  warning: {w}" for w in r.warnings]
+    return "\n".join(lines)
+
+
+def _table(entries: list[Entry]) -> str:
+    rows = [("id", "status", "photos", "pen", "paper", "dims", "t(mm)", "drawn_by")]
+    rows += [(e.id, e.status, str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
+              f"{e.thickness:g}", e.drawn_by or "") for e in entries]
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
+
+
+def compute_stats(root: str | Path) -> dict:
+    """Counts of entries by status, pen, paper, dimensions, and (for entries with a truth) by shape and feature."""
+    root = Path(root)
+    entries = load_index(root)
+    from collections import Counter
+
+    st = {"total": len(entries), "status": Counter(e.status for e in entries), "pen": Counter(e.pen for e in entries),
+          "paper": Counter(e.paper for e in entries),
+          "dimensions": Counter("with dimensions" if e.has_dimensions else "no dimensions" for e in entries),
+          "family": Counter(), "features": Counter(), "unlabelled": 0, "unreadable": []}
+    for e in entries:
+        if not (root / e.truth).is_file():
+            st["unlabelled"] += 1
+            continue
+        try:
+            p = load_truth(e, root)
+        except RealDataError:
+            st["unreadable"].append(e.id)
+            continue
+        st["family"][shape_family(p)] += 1
+        for name, n in (("holes", len(p.holes)), ("cutouts", len(p.cutouts)), ("bends", len(p.bends)),
+                        ("fillets/arcs", sum(isinstance(s, Arc) for s in p.boundary.segments))):
+            if n:
+                st["features"][name] += 1
+    return st
+
+
+def _fmt_stats(st: dict) -> str:
+    def block(title, c):
+        return f"{title}:\n" + ("\n".join(f"  {k:<22}{v}" for k, v in sorted(c.items())) or "  (none)")
+
+    out = [f"{st['total']} sketches ({st['unlabelled']} without a truth.dxf yet)",
+           block("status", st["status"]), block("pen", st["pen"]), block("paper", st["paper"]),
+           block("dimensions", st["dimensions"]), block("shape family (sketches with truth)", st["family"]),
+           block("sketches containing", st["features"])]
+    if st["unreadable"]:
+        out.append("truth.dxf unreadable: " + ", ".join(st["unreadable"]))
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m sketch2cad.real_data",
+                                 description="Collect and label real photos of hand-drawn flat patterns.")
+    ap.add_argument("--root", default=str(DEFAULT_ROOT), help="data folder (default data/real)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("add", help="copy photos in, make a draft DXF, add an index entry")
+    a.add_argument("photos", nargs="+")
+    a.add_argument("--id", required=True, help="short unique name, e.g. s001")
+    a.add_argument("--width-mm", type=float)
+    a.add_argument("--height-mm", type=float)
+    a.add_argument("--thickness", type=float, default=1.0)
+    a.add_argument("--pen", choices=PENS, default="pen")
+    a.add_argument("--paper", choices=PAPERS, default="plain")
+    a.add_argument("--no-dimensions", action="store_true", help="the sketch has no written dimensions")
+    a.add_argument("--notes", default="")
+    a.add_argument("--drawn-by", default=None)
+
+    v = sub.add_parser("validate", help="check truth.dxf, write truth_overlay.jpg, set status")
+    v.add_argument("id", nargs="?")
+    v.add_argument("--verified", action="store_true", help="after eyeballing the overlay, mark as verified")
+
+    sub.add_parser("list", help="table of sketches and statuses")
+    sub.add_parser("stats", help="counts by shape family, pen, paper")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "add":
+            e = add_sketch(args.root, args.photos, args.id, width_mm=args.width_mm, height_mm=args.height_mm,
+                           thickness=args.thickness, pen=args.pen, paper=args.paper,
+                           has_dimensions=not args.no_dimensions, notes=args.notes, drawn_by=args.drawn_by,
+                           log=lambda m: print(m))
+            d = Path(args.root) / e.id
+            print(f"Added '{e.id}' ({len(e.photos)} photo(s)).")
+            if (d / "draft.dxf").exists():
+                print(f"Next: check {d / 'draft_check.jpg'}, correct {d / 'draft.dxf'} in a CAD program and save it as "
+                      f"{d / 'truth.dxf'}, then run: validate {e.id}")
+            return 0
+        if args.cmd == "validate":
+            reps = validate_ids(args.root, [args.id] if args.id else None, mark_verified=args.verified)
+            if not reps:
+                print("nothing to validate: no entry has a truth.dxf yet")
+                return 0
+            for r in reps:
+                print(_fmt_report(r))
+            labelled = sum(r.ok for r in reps)
+            print(f"{labelled}/{len(reps)} validated.")
+            return 0 if all(r.ok for r in reps) else 1
+        if args.cmd == "list":
+            entries = load_index(args.root, check_files=False)
+            print(_table(entries) if entries else "no sketches yet")
+            return 0
+        if args.cmd == "stats":
+            print(_fmt_stats(compute_stats(args.root)))
+            return 0
+    except RealDataError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

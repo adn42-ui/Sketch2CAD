@@ -71,6 +71,8 @@ python -m sketch2cad.dxf_import fixed.dxf --out label.json
 
 Warnings (unclosed loops, missing bend notes, ignored layers) are printed. Method and limits are in the `dxf_import.py` docstring.
 
+Real photos and ground truth: collect your own sketches and label them with `python -m sketch2cad.real_data add|validate|list|stats`; see [docs/real_data.md](docs/real_data.md). The photos live in `data/real/`, which git ignores.
+
 End-to-end accuracy on simulated photos: `python -m sketch2cad.bench_reconstruct --n 150 --both`, baseline in [docs/reconstruct_baseline.txt](docs/reconstruct_baseline.txt).
 
 See each preprocessing and detection step on your own photo:

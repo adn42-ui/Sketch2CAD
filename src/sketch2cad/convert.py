@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -32,8 +33,9 @@ import numpy as np
 
 from .detect import detect, draw_detections
 from .dxf_export import save_dxf
-from .preprocess import PaperNotFound, preprocess
-from .reconstruct import ReconstructOptions, reconstruct
+from .geometry import FlatPattern
+from .preprocess import PaperNotFound, PreprocessResult, preprocess
+from .reconstruct import ReconstructOptions, Reconstruction, reconstruct
 from .render import render
 
 
@@ -52,7 +54,27 @@ def _fit_height(img: np.ndarray, height: int) -> np.ndarray:
     return cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
 
 
-def convert(photo_path: str | Path, options: ReconstructOptions, out_root: str | Path = "outputs") -> tuple[Path, list[str]]:
+@dataclass
+class ConvertResult:
+    """Everything ``convert_detailed`` produced, including the intermediate stages.
+
+    ``pre.M`` is the photo -> rectified-page transform and ``pre.page`` / ``pre.mask`` the rectified page and
+    its ink mask; ``rec.px_per_mm`` and ``rec.rotation_deg`` say how the pattern relates to that page.
+    """
+
+    out: Path
+    warnings: list[str]
+    pre: PreprocessResult
+    rec: Reconstruction
+
+    @property
+    def pattern(self) -> FlatPattern | None:
+        return self.rec.pattern
+
+
+def convert_detailed(photo_path: str | Path, options: ReconstructOptions,
+                     out_root: str | Path = "outputs") -> ConvertResult:
+    """Like ``convert`` but also returns the preprocessing and reconstruction results."""
     photo_path = Path(photo_path)
     photo = _read_image(photo_path)
     out = Path(out_root) / photo_path.stem
@@ -77,7 +99,13 @@ def convert(photo_path: str | Path, options: ReconstructOptions, out_root: str |
     for p in panels[1:]:
         row += [gap, p]
     cv2.imwrite(str(out / "comparison.jpg"), np.hstack(row))
-    return out, rec.warnings if rec.pattern is not None else rec.warnings + ["No DXF written."]
+    warnings = rec.warnings if rec.pattern is not None else rec.warnings + ["No DXF written."]
+    return ConvertResult(out, warnings, pre, rec)
+
+
+def convert(photo_path: str | Path, options: ReconstructOptions, out_root: str | Path = "outputs") -> tuple[Path, list[str]]:
+    r = convert_detailed(photo_path, options, out_root)
+    return r.out, r.warnings
 
 
 def main(argv: list[str] | None = None) -> None:
