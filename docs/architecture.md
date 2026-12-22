@@ -185,6 +185,22 @@ The ink-classification stage is the swap point.
   - A bend note maps to the nearest bend line.
   - When association is unclear, the value is reported, not guessed.
 
+#### WP10: parsing and association (implemented)
+- `annotate/parse.py`: per-character probabilities (not just argmax) -> grammar-constrained beam search ->
+  `ParsedText(text, kind, value, count, extra, confidence, status, alternatives)`. Grammar: `120`, `Ø6`,
+  `2x Ø6`, `R3`, `UP 90°`, `DN 90° R2`, `T=1.5`, `45°`. Context decides 0 vs O and x vs ×. `status` is `ok`,
+  `ambiguous` (runner-up with another meaning within 20% of the best; both are listed) or `unreadable`.
+- `annotate/textread.py`: bridges WP8 word boxes to the recogniser (lines, character cutting, full stops
+  recovered from the gray page, 180-degree orientation by likelihood).
+- `annotate/associate.py`: `ReadAnnotation` (the section 3 `annotate/Annotation`, named differently from the
+  ground-truth `annotations.Annotation`). Length -> dimension line + extension lines -> two refs and an axis;
+  Ø/R -> leader -> hole/arc; bend note -> nearest bend; thickness -> part. `target` is set only when the
+  association is `ok`; `value` only when the reading is `ok`; otherwise the candidates stay in `candidates` /
+  `alternatives`. A length that disagrees with the scale from the other dimensions by more than 15% gets
+  `conflict` (reported, not fixed; WP11 decides).
+- `annotate/bench_annotate.py`: three levels (oracle text + geometry / oracle geometry / end to end), all on
+  synthetic drawings; see `docs/annotate_baseline.txt`.
+
 ### 4.5 Reconstruction as constraint solving
 - Replace grid snapping with `scipy.optimize.least_squares` over node
   positions and arc/circle parameters. The residuals are:
