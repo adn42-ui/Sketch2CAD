@@ -1,0 +1,272 @@
+WP10 annotation parsing + association: baseline
+================================================
+ALL NUMBERS ARE SYNTHETIC (generated drawings, simulated handwriting and photos). No real-sketch result exists.
+
+Setup
+- Tuned only on seeds 1000-1099 (parse params on cached seed-1000 level-1 probabilities; the text-segmentation
+  fixes on seed 1000 samples 0-28). Reported on seeds 7400 and 8000 (n=100 each). Seeds >= 900000 (frozen test) untouched.
+- Command: python -m sketch2cad.annotate.bench_annotate --n 100 --seed <S> --out <file>
+- Levels: 1 = oracle text + oracle geometry; 2 = oracle geometry + real text pipeline (WP8 separator); 3 = end to end.
+- Target: 85% of annotations correctly valued AND targeted, end to end (level 3). NOT MET (see below).
+
+Where each level loses (synthetic)
+- Level 1 (parse + association alone): 0.905 (7400) / 0.949 (8000). Meets 85%. Remaining losses: recogniser
+  ambiguity (digit confusions, abstained as ambiguous), and ~3% unassigned lengths. Readings marked ok are right
+  99.5-99.8%; readings+association ok are right 99.3-99.8%.
+- Level 2: only 34% (7400) / 43% (8000) of annotations get a text line at all (WP8 word recall ~41%). Of found
+  lines, string accuracy is 0.52-0.64 (cut words, merged words, lost full stops). Readings marked ok are right
+  77-85%; most wrong-but-confident readings are a lost decimal point ("293.5" read "2935"), which a
+  missing-stop suspicion rule (wide glyph / wide gap -> ambiguous) only partly catches.
+- Level 3: 5.6% (7400) / 10.6% (8000) correct. Detection + dimension-graphics separation lose most dimension lines and
+  leaders: association unassigned 62-66% of found lines, diameters and radii almost never get a target.
+  Association never guesses: of lines read ok AND associated ok, 72-86% are right.
+- Per-level loss is therefore: text separation (found 34-43%) >> dimension-graphics recall (assoc 38% ok) >
+  reading errors. The parse/association layer itself is not the bottleneck.
+
+Specific reports follow (verbatim bench output).
+
+WP10 bench_annotate  seed 7400  n 100  (paper not found: 0)
+ALL NUMBERS ARE SYNTHETIC (generated drawings, simulated handwriting and photos); no real-sketch results exist.
+
+=== Level 1: oracle text + oracle geometry ===
+ground-truth annotations 463; found by a text line 463/463 = 1.000
+CORRECT (read ok, associated ok, kind + value + target right): 419/463 = 0.905   
+  correctly valued (reading ok, kind + value right): 430/463 = 0.929
+  correctly targeted (association ok and right):    448/463 = 0.968
+  recoverable (abstained, but best guess and best candidate target both right): 24
+  lenient (best guesses, ignoring abstentions): 443/463 = 0.957
+    length     correct 211/244 = 0.865   found 244/244 = 1.000
+    diameter   correct 90/97 = 0.928   found 97/97 = 1.000
+    radius     correct 20/20 = 1.000   found 20/20 = 1.000
+    bend_note  correct 76/79 = 0.962   found 79/79 = 1.000
+    thickness  correct 22/23 = 0.957   found 23/23 = 1.000
+  string accuracy before context (argmax) 440/463 = 0.950   after context 447/463 = 0.965
+  context changed the argmax reading in 11 of 463 strings: now right 7, argmax was right 0; context broke 0 argmax-correct strings
+  reading status: ok 432, ambiguous 29, unreadable 2   | association status: ok 449, ambiguous 1, unassigned 13
+  readings marked ok: value+kind right 430/432 = 0.995; readings AND association ok: fully right 419/422 = 0.993 (wrong but confident: 3)
+  ambiguous readings: 29 (0.063), of which the best guess was right 17, the truth was among the listed alternatives 25
+  unreadable: 2 (0.004); association unassigned/ambiguous: 14 (0.030)
+  conflicts flagged (>15% length disagreement) on matched annotations: 0
+  calibration of the final confidence against full correctness:
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)    21      0.049     0.000
+    [0.20, 0.40)     7      0.292     0.000
+    [0.40, 0.60)    30      0.520     0.600
+    [0.60, 0.80)   195      0.721     0.985
+    [0.80, 0.95)   208      0.862     0.995
+    [0.95, 1.00)     2      0.959     1.000
+  calibration of the reading confidence against 'reading right (ok, kind + value)':
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)     8      0.133     0.000
+    [0.20, 0.40)     7      0.284     0.000
+    [0.40, 0.60)    16      0.520     0.375
+    [0.60, 0.80)    70      0.723     0.929
+    [0.80, 0.95)   335      0.885     0.997
+    [0.95, 1.00)    25      0.960     1.000
+  0 / x inside strings (string-level, character-aligned; not WP9's per-character metric):
+  '0': n=108  argmax (lookalikes collapsed to 0 vs O kept) correct 0.907  after context 0.972
+  'x': n=9  argmax (lookalikes collapsed to x) correct 1.000  after context 1.000
+
+=== Level 2: oracle geometry, real text pipeline ===
+ground-truth annotations 463; found by a text line 158/463 = 0.341
+CORRECT (read ok, associated ok, kind + value + target right): 67/463 = 0.145   
+  correctly valued (reading ok, kind + value right): 68/463 = 0.147
+  correctly targeted (association ok and right):    117/463 = 0.253
+  recoverable (abstained, but best guess and best candidate target both right): 22
+  lenient (best guesses, ignoring abstentions): 89/463 = 0.192
+    length     correct 31/244 = 0.127   found 67/244 = 0.275
+    diameter   correct 16/97 = 0.165   found 39/97 = 0.402
+    radius     correct 5/20 = 0.250   found 8/20 = 0.400
+    bend_note  correct 6/79 = 0.076   found 32/79 = 0.405
+    thickness  correct 9/23 = 0.391   found 12/23 = 0.522
+  string accuracy before context (argmax) 82/158 = 0.519   after context 86/158 = 0.544
+  context changed the argmax reading in 12 of 158 strings: now right 4, argmax was right 0; context broke 0 argmax-correct strings
+  reading status: ok 88, ambiguous 45, unreadable 25   | association status: ok 118, ambiguous 0, unassigned 40
+  readings marked ok: value+kind right 68/88 = 0.773; readings AND association ok: fully right 67/84 = 0.798 (wrong but confident: 17)
+  ambiguous readings: 45 (0.285), of which the best guess was right 20, the truth was among the listed alternatives 22
+  unreadable: 25 (0.158); association unassigned/ambiguous: 40 (0.253)
+  conflicts flagged (>15% length disagreement) on matched annotations: 11
+  spurious text lines (not matching any annotation): 64; of those read ok and associated ok: 9, read ok: 16
+  calibration of the final confidence against full correctness:
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)    41      0.005     0.000
+    [0.20, 0.40)    29      0.312     0.103
+    [0.40, 0.60)    11      0.476     0.273
+    [0.60, 0.80)    35      0.724     0.743
+    [0.80, 0.95)    42      0.873     0.833
+    [0.95, 1.00)     0
+  calibration of the reading confidence against 'reading right (ok, kind + value)':
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)     2      0.103     0.000
+    [0.20, 0.40)    39      0.314     0.077
+    [0.40, 0.60)    12      0.505     0.167
+    [0.60, 0.80)    25      0.724     0.640
+    [0.80, 0.95)    51      0.879     0.843
+    [0.95, 1.00)     4      0.952     1.000
+
+=== Level 3: end to end (real detection) ===
+ground-truth annotations 463; found by a text line 158/463 = 0.341
+CORRECT (read ok, associated ok, kind + value + target right): 26/463 = 0.056   (target 85% MISSED)
+  correctly valued (reading ok, kind + value right): 68/463 = 0.147
+  correctly targeted (association ok and right):    52/463 = 0.112
+  recoverable (abstained, but best guess and best candidate target both right): 28
+  lenient (best guesses, ignoring abstentions): 54/463 = 0.117
+    length     correct 12/244 = 0.049   found 67/244 = 0.275
+    diameter   correct 0/97 = 0.000   found 39/97 = 0.402
+    radius     correct 0/20 = 0.000   found 8/20 = 0.400
+    bend_note  correct 5/79 = 0.063   found 32/79 = 0.405
+    thickness  correct 9/23 = 0.391   found 12/23 = 0.522
+  string accuracy before context (argmax) 82/158 = 0.519   after context 86/158 = 0.544
+  context changed the argmax reading in 12 of 158 strings: now right 4, argmax was right 0; context broke 0 argmax-correct strings
+  reading status: ok 88, ambiguous 45, unreadable 25   | association status: ok 54, ambiguous 0, unassigned 104
+  readings marked ok: value+kind right 68/88 = 0.773; readings AND association ok: fully right 26/36 = 0.722 (wrong but confident: 10)
+  ambiguous readings: 45 (0.285), of which the best guess was right 20, the truth was among the listed alternatives 22
+  unreadable: 25 (0.158); association unassigned/ambiguous: 104 (0.658)
+  conflicts flagged (>15% length disagreement) on matched annotations: 0
+  spurious text lines (not matching any annotation): 64; of those read ok and associated ok: 7, read ok: 16
+  calibration of the final confidence against full correctness:
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)   105      0.002     0.000
+    [0.20, 0.40)    15      0.302     0.067
+    [0.40, 0.60)    12      0.515     0.500
+    [0.60, 0.80)    12      0.715     0.750
+    [0.80, 0.95)    14      0.852     0.714
+    [0.95, 1.00)     0
+  calibration of the reading confidence against 'reading right (ok, kind + value)':
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)     2      0.103     0.000
+    [0.20, 0.40)    39      0.314     0.077
+    [0.40, 0.60)    12      0.505     0.167
+    [0.60, 0.80)    25      0.724     0.640
+    [0.80, 0.95)    51      0.879     0.843
+    [0.95, 1.00)     4      0.952     1.000
+
+Summary (synthetic): level | annotations | found | correct | valued | targeted
+  1    463  1.000  0.905  0.929  0.968
+  2    463  0.341  0.145  0.147  0.253
+  3    463  0.341  0.056  0.147  0.112
+mean detect 9843 ms  mean read 747 ms
+
+-----------------------------------------------
+
+WP10 bench_annotate  seed 8000  n 100  (paper not found: 0)
+ALL NUMBERS ARE SYNTHETIC (generated drawings, simulated handwriting and photos); no real-sketch results exist.
+
+=== Level 1: oracle text + oracle geometry ===
+ground-truth annotations 470; found by a text line 470/470 = 1.000
+CORRECT (read ok, associated ok, kind + value + target right): 446/470 = 0.949   
+  correctly valued (reading ok, kind + value right): 456/470 = 0.970
+  correctly targeted (association ok and right):    459/470 = 0.977
+  recoverable (abstained, but best guess and best candidate target both right): 12
+  lenient (best guesses, ignoring abstentions): 458/470 = 0.974
+    length     correct 223/244 = 0.914   found 244/244 = 1.000
+    diameter   correct 95/95 = 1.000   found 95/95 = 1.000
+    radius     correct 25/26 = 0.962   found 26/26 = 1.000
+    bend_note  correct 79/81 = 0.975   found 81/81 = 1.000
+    thickness  correct 24/24 = 1.000   found 24/24 = 1.000
+  string accuracy before context (argmax) 444/470 = 0.945   after context 461/470 = 0.981
+  context changed the argmax reading in 18 of 470 strings: now right 17, argmax was right 0; context broke 0 argmax-correct strings
+  reading status: ok 457, ambiguous 12, unreadable 1   | association status: ok 459, ambiguous 0, unassigned 11
+  readings marked ok: value+kind right 456/457 = 0.998; readings AND association ok: fully right 446/447 = 0.998 (wrong but confident: 1)
+  ambiguous readings: 12 (0.026), of which the best guess was right 5, the truth was among the listed alternatives 12
+  unreadable: 1 (0.002); association unassigned/ambiguous: 11 (0.023)
+  conflicts flagged (>15% length disagreement) on matched annotations: 1
+  calibration of the final confidence against full correctness:
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)    13      0.020     0.000
+    [0.20, 0.40)     9      0.336     0.556
+    [0.40, 0.60)    35      0.520     0.829
+    [0.60, 0.80)   194      0.716     0.995
+    [0.80, 0.95)   215      0.861     1.000
+    [0.95, 1.00)     4      0.965     1.000
+  calibration of the reading confidence against 'reading right (ok, kind + value)':
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)     2      0.143     0.000
+    [0.20, 0.40)     5      0.339     0.400
+    [0.40, 0.60)    18      0.490     0.722
+    [0.60, 0.80)    86      0.729     0.965
+    [0.80, 0.95)   335      0.887     1.000
+    [0.95, 1.00)    23      0.959     1.000
+  0 / x inside strings (string-level, character-aligned; not WP9's per-character metric):
+  '0': n=105  argmax (lookalikes collapsed to 0 vs O kept) correct 0.819  after context 0.990
+  'x': n=9  argmax (lookalikes collapsed to x) correct 1.000  after context 1.000
+
+=== Level 2: oracle geometry, real text pipeline ===
+ground-truth annotations 470; found by a text line 204/470 = 0.434
+CORRECT (read ok, associated ok, kind + value + target right): 110/470 = 0.234   
+  correctly valued (reading ok, kind + value right): 113/470 = 0.240
+  correctly targeted (association ok and right):    160/470 = 0.340
+  recoverable (abstained, but best guess and best candidate target both right): 29
+  lenient (best guesses, ignoring abstentions): 139/470 = 0.296
+    length     correct 66/244 = 0.270   found 99/244 = 0.406
+    diameter   correct 15/95 = 0.158   found 40/95 = 0.421
+    radius     correct 11/26 = 0.423   found 15/26 = 0.577
+    bend_note  correct 7/81 = 0.086   found 34/81 = 0.420
+    thickness  correct 11/24 = 0.458   found 16/24 = 0.667
+  string accuracy before context (argmax) 131/204 = 0.642   after context 139/204 = 0.681
+  context changed the argmax reading in 16 of 204 strings: now right 8, argmax was right 0; context broke 0 argmax-correct strings
+  reading status: ok 133, ambiguous 44, unreadable 27   | association status: ok 162, ambiguous 0, unassigned 42
+  readings marked ok: value+kind right 113/133 = 0.850; readings AND association ok: fully right 110/125 = 0.880 (wrong but confident: 15)
+  ambiguous readings: 44 (0.216), of which the best guess was right 26, the truth was among the listed alternatives 28
+  unreadable: 27 (0.132); association unassigned/ambiguous: 42 (0.206)
+  conflicts flagged (>15% length disagreement) on matched annotations: 13
+  spurious text lines (not matching any annotation): 68; of those read ok and associated ok: 6, read ok: 14
+  calibration of the final confidence against full correctness:
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)    45      0.010     0.000
+    [0.20, 0.40)    26      0.322     0.038
+    [0.40, 0.60)    23      0.512     0.696
+    [0.60, 0.80)    47      0.710     0.787
+    [0.80, 0.95)    63      0.874     0.889
+    [0.95, 1.00)     0
+  calibration of the reading confidence against 'reading right (ok, kind + value)':
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)     3      0.168     0.000
+    [0.20, 0.40)    35      0.331     0.029
+    [0.40, 0.60)    19      0.517     0.579
+    [0.60, 0.80)    36      0.706     0.722
+    [0.80, 0.95)    81      0.881     0.889
+    [0.95, 1.00)     3      0.954     1.000
+
+=== Level 3: end to end (real detection) ===
+ground-truth annotations 470; found by a text line 204/470 = 0.434
+CORRECT (read ok, associated ok, kind + value + target right): 50/470 = 0.106   (target 85% MISSED)
+  correctly valued (reading ok, kind + value right): 113/470 = 0.240
+  correctly targeted (association ok and right):    76/470 = 0.162
+  recoverable (abstained, but best guess and best candidate target both right): 36
+  lenient (best guesses, ignoring abstentions): 86/470 = 0.183
+    length     correct 31/244 = 0.127   found 99/244 = 0.406
+    diameter   correct 1/95 = 0.011   found 40/95 = 0.421
+    radius     correct 0/26 = 0.000   found 15/26 = 0.577
+    bend_note  correct 7/81 = 0.086   found 34/81 = 0.420
+    thickness  correct 11/24 = 0.458   found 16/24 = 0.667
+  string accuracy before context (argmax) 131/204 = 0.642   after context 139/204 = 0.681
+  context changed the argmax reading in 16 of 204 strings: now right 8, argmax was right 0; context broke 0 argmax-correct strings
+  reading status: ok 133, ambiguous 44, unreadable 27   | association status: ok 78, ambiguous 0, unassigned 126
+  readings marked ok: value+kind right 113/133 = 0.850; readings AND association ok: fully right 50/58 = 0.862 (wrong but confident: 8)
+  ambiguous readings: 44 (0.216), of which the best guess was right 26, the truth was among the listed alternatives 28
+  unreadable: 27 (0.132); association unassigned/ambiguous: 126 (0.618)
+  conflicts flagged (>15% length disagreement) on matched annotations: 3
+  spurious text lines (not matching any annotation): 68; of those read ok and associated ok: 5, read ok: 14
+  calibration of the final confidence against full correctness:
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)   128      0.002     0.000
+    [0.20, 0.40)    14      0.320     0.071
+    [0.40, 0.60)    25      0.505     0.680
+    [0.60, 0.80)    16      0.698     0.875
+    [0.80, 0.95)    21      0.870     0.857
+    [0.95, 1.00)     0
+  calibration of the reading confidence against 'reading right (ok, kind + value)':
+    confidence bin       n  mean conf  accuracy
+    [0.00, 0.20)     3      0.168     0.000
+    [0.20, 0.40)    35      0.331     0.029
+    [0.40, 0.60)    19      0.517     0.579
+    [0.60, 0.80)    36      0.706     0.722
+    [0.80, 0.95)    81      0.881     0.889
+    [0.95, 1.00)     3      0.954     1.000
+
+Summary (synthetic): level | annotations | found | correct | valued | targeted
+  1    470  1.000  0.949  0.970  0.977
+  2    470  0.434  0.234  0.240  0.340
+  3    470  0.434  0.106  0.240  0.162
+mean detect 13241 ms  mean read 1591 ms
