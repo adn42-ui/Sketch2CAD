@@ -257,6 +257,12 @@ def _generate_varied(rng: np.random.Generator, cfg: GeneratorConfig) -> FlatPatt
 def generate_pattern(rng: np.random.Generator, config: GeneratorConfig | None = None) -> FlatPattern:
     """One random flat pattern with flanges, slots, holes (and, if enabled, other outlines)."""
     cfg = config or GeneratorConfig()
-    if cfg.is_classic():
-        return _generate_classic(rng, cfg)
-    return _generate_varied(rng, cfg)
+    pattern = _generate_classic(rng, cfg) if cfg.is_classic() else _generate_varied(rng, cfg)
+    if cfg.annotations:
+        # A separate stream, seeded from the caller's rng only now (after every geometry draw), so the
+        # part itself is identical with annotations on or off.
+        from .annotate import annotate_pattern
+
+        seed = [int(v) for v in rng.integers(0, 2**31 - 1, size=3)]
+        annotate_pattern(pattern, np.random.default_rng(seed + [7]), cfg)
+    return pattern

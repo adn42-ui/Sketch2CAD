@@ -70,7 +70,7 @@ import ezdxf
 from ezdxf.document import Drawing
 
 from .dxf_export import BEND_LAYERS, CUT_LAYER, NOTES_LAYER, SCHEMA_VAR, THICKNESS_VAR
-from .geometry import SCHEMA_VERSION, Arc, BendLine, FlatPattern, Hole, Line, Loop, Point
+from .geometry import SCHEMA_VERSION, SUPPORTED_SCHEMAS, Arc, BendLine, FlatPattern, Hole, Line, Loop, Point
 
 _BEND_DIRECTIONS = {name.upper(): d for d, name in BEND_LAYERS.items()}
 #: A note matches a bend only within max(this, half the bend length) of the bend line.
@@ -463,7 +463,7 @@ def from_dxf(doc: Drawing, *, thickness: float | None = None, tol: float = 0.01)
     props = doc.header.custom_vars
     header_t = props.get(THICKNESS_VAR)
     header_schema = props.get(SCHEMA_VAR)
-    if header_schema is not None and header_schema != SCHEMA_VERSION:
+    if header_schema is not None and header_schema not in SUPPORTED_SCHEMAS:
         warn(f"DXF was written with schema {header_schema!r}, importer is {SCHEMA_VERSION!r}")
     if thickness is not None:
         if header_t is not None and abs(float(header_t) - thickness) > 1e-9:

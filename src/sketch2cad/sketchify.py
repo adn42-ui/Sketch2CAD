@@ -11,12 +11,18 @@ Instead of distorting the clean PNG, the geometry is re-drawn stroke by stroke:
 
 Because strokes are generated in millimetres and mapped through the same
 ``RenderInfo`` as the clean drawing, the ground-truth labels still line up.
+
+Patterns with annotations also get their dimension lines, extension lines,
+leaders, arrowheads and handwritten text (``handwriting.py``), drawn with a thinner
+pen. ``return_labels=True`` adds a per-pixel class image: each class's strokes are
+rasterised into their own mask with the same stroke widths as the ink, and a
+pixel takes the highest class whose coverage exceeds one half.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -26,6 +32,12 @@ from .render import RenderInfo
 
 _SS = 2  # supersampling factor for smooth strokes
 _STEP_MM = 0.4  # spacing of points along a stroke
+
+#: Per-pixel class ids of the label image.
+CLASS_BACKGROUND, CLASS_CUT, CLASS_BEND, CLASS_DIM, CLASS_TEXT = 0, 1, 2, 3, 4
+CLASS_NAMES = ("background", "cut", "bend", "dimension", "text")
+_TEXT_PEN = 0.8  # text and dimension graphics use a thinner pen than the part outline
+_DIM_PEN = 0.8
 
 
 @dataclass
@@ -207,12 +219,62 @@ def pattern_strokes(rng, pattern: FlatPattern, style: SketchStyle) -> tuple[list
     return solid, dashes
 
 
+def _densify(pts: np.ndarray, step: float) -> np.ndarray:
+    pts = np.asarray(pts, float)
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    if s[-1] < 1e-9:
+        return pts
+    t = np.linspace(0, s[-1], max(2, int(math.ceil(s[-1] / step)) + 1))
+    return np.column_stack([np.interp(t, s, pts[:, 0]), np.interp(t, s, pts[:, 1])])
+
+
+def _hand_stroke(rng, pts: np.ndarray, style: SketchStyle, amp: float) -> np.ndarray:
+    """A short handwritten stroke: densified, with small slow wobble and tremor (both axes)."""
+    d = _densify(pts, 0.3)
+    s = np.arange(len(d)) * 0.3
+    amp = min(amp, 0.08)
+    out = d.copy()
+    for k in (0, 1):
+        out[:, k] += _smooth_noise(rng, s, amp, 5.0) + _tremor(rng, len(d), style.tremor_mm * 0.5, window=5)
+    return out
+
+
+def annotation_strokes(rng, pattern: FlatPattern, style: SketchStyle) -> list[tuple[int, np.ndarray, float]]:
+    """Strokes of every annotation as ``(class id, (N, 2) mm polyline, pen width scale)``.
+
+    Lines get the same wobble model as the part geometry (with shorter overshoot);
+    text and arrowheads are short single-stroke glyphs with a little wobble.
+    """
+    dim_style = replace(style, overshoot_mm=(-0.4, 0.3 + 0.35 * style.overshoot_mm[1]),
+                        wobble_mm=style.wobble_mm * 0.6, bow_mm_per_100mm=style.bow_mm_per_100mm * 0.5)
+    out: list[tuple[int, np.ndarray, float]] = []
+    for ann in pattern.annotations:
+        if ann.dim_line is not None:
+            a, b = (Point(*ann.dim_line[0]), Point(*ann.dim_line[1]))
+            out.append((CLASS_DIM, _line_path(rng, a, b, dim_style), _DIM_PEN))
+        for e in ann.ext_lines:
+            ext_style = replace(dim_style, overshoot_mm=(-0.2, 0.2 + 0.2 * style.overshoot_mm[1]))
+            out.append((CLASS_DIM, _line_path(rng, Point(*e[0]), Point(*e[1]), ext_style), _DIM_PEN))
+        if ann.leader is not None:
+            for p0, p1 in zip(ann.leader[:-1], ann.leader[1:]):
+                out.append((CLASS_DIM, _line_path(rng, Point(*p0), Point(*p1), dim_style, overshoot=False), _DIM_PEN))
+        for stroke, _ in ann.arrowhead_strokes():
+            out.append((CLASS_DIM, _hand_stroke(rng, stroke, style, 0.05), _DIM_PEN))
+        for ch in ann.text_layout().chars:
+            for stroke in ch.strokes:
+                out.append((CLASS_TEXT, _hand_stroke(rng, stroke, style, style.wobble_mm * 0.2), _TEXT_PEN))
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Rasterising
 # --------------------------------------------------------------------------- #
 
 
-def _draw_stroke(mask: np.ndarray, rng, pts_px: np.ndarray, style: SketchStyle, width_scale: float = 1.0) -> None:
+def _draw_stroke(mask, rng, pts_px: np.ndarray, style: SketchStyle, width_scale: float = 1.0) -> None:
+    """Draw one stroke into ``mask`` (or into each mask of a list, with identical widths)."""
+    masks = mask if isinstance(mask, (list, tuple)) else [mask]
     n = len(pts_px)
     s = np.arange(n) * _STEP_MM
     pressure = 1 + style.pressure_variation * _smooth_noise(rng, s, 1.0, rng.uniform(10, 40))
@@ -221,8 +283,9 @@ def _draw_stroke(mask: np.ndarray, rng, pts_px: np.ndarray, style: SketchStyle, 
     widths = np.clip(style.stroke_px * width_scale * pressure * taper, 0.6, None) * _SS
     fixed = np.round(pts_px * _SS * 16).astype(np.int32)
     for i in range(n - 1):
-        cv2.line(mask, tuple(fixed[i]), tuple(fixed[i + 1]), 255,
-                 max(1, int(round(widths[i]))), cv2.LINE_AA, shift=4)
+        for m in masks:
+            cv2.line(m, tuple(fixed[i]), tuple(fixed[i + 1]), 255,
+                     max(1, int(round(widths[i]))), cv2.LINE_AA, shift=4)
 
 
 def _paper(rng, info: RenderInfo, style: SketchStyle) -> np.ndarray:
@@ -251,13 +314,15 @@ def sketchify(
     rng: np.random.Generator,
     style: SketchStyle | None = None,
     return_ink: bool = False,
+    return_labels: bool = False,
 ):
     """Render ``pattern`` as a hand-drawn sketch on paper (BGR uint8).
 
-    Returns ``(image, style)``, or ``(image, style, ink)`` with ``return_ink=True``,
-    where ``ink`` is the true per-pixel ink coverage in [0, 1] (a perfect
-    segmentation label). Pixel coordinates follow ``info`` exactly, so labels
-    map with ``info.to_px``.
+    Returns ``(image, style)``, then ``ink`` if ``return_ink`` (the true per-pixel
+    ink coverage in [0, 1]) and ``labels`` if ``return_labels`` (uint8 class image:
+    0 background, 1 cut geometry, 2 bend line, 3 dimension graphics, 4 text; the
+    higher class wins where they overlap). Pixel coordinates follow ``info``
+    exactly, so labels map with ``info.to_px``.
     """
     style = style or SketchStyle.sample(rng, info.px_per_mm)
     h, w = info.height_px, info.width_px
@@ -268,11 +333,21 @@ def sketchify(
         v = (info.pattern_max_y - path_mm[:, 1] + info.margin_mm) * info.px_per_mm
         return np.column_stack([u, v])
 
+    class_masks = {c: np.zeros_like(mask) for c in (CLASS_CUT, CLASS_BEND, CLASS_DIM, CLASS_TEXT)} if return_labels else {}
+
+    def targets(cls: int):
+        return [mask, class_masks[cls]] if return_labels else mask
+
     solid, dashes = pattern_strokes(rng, pattern, style)
     for path in solid:
-        _draw_stroke(mask, rng, to_px(path), style)
+        _draw_stroke(targets(CLASS_CUT), rng, to_px(path), style)
     for path in dashes:
-        _draw_stroke(mask, rng, to_px(path), style, width_scale=0.85)
+        _draw_stroke(targets(CLASS_BEND), rng, to_px(path), style, width_scale=0.85)
+    if pattern.annotations:  # its own stream: annotation ink never disturbs the part's strokes
+        arng = np.random.default_rng(int(rng.integers(0, 2**31 - 1)))
+        for cls, path, scale in annotation_strokes(arng, pattern, style):
+            if len(path) >= 2:
+                _draw_stroke(targets(cls), arng, to_px(path), style, width_scale=scale)
 
     ink = cv2.resize(mask, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
     if style.ink == "pencil":  # graphite grain
@@ -282,6 +357,13 @@ def sketchify(
     paper = _paper(rng, info, style)
     out = paper * (1 - alpha) + np.array(style.ink_bgr, np.float32) * alpha
     img = np.clip(out, 0, 255).astype(np.uint8)
+    result: list = [img, style]
     if return_ink:
-        return img, style, ink.clip(0, 1)
-    return img, style
+        result.append(ink.clip(0, 1))
+    if return_labels:
+        labels = np.zeros((h, w), np.uint8)
+        for cls in sorted(class_masks):  # ascending: the higher class overwrites
+            cover = cv2.resize(class_masks[cls], (w, h), interpolation=cv2.INTER_AREA)
+            labels[cover > 127] = cls
+        result.append(labels)
+    return tuple(result)
