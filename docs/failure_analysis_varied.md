@@ -532,7 +532,10 @@ them.
 ## 10. Cross-check and reproduction
 
 The fully-correct counts equal `bench_reconstruct --shapes varied --both`
-(see the numbers at the end of this file, filled in from the run).
+rerun today: seed 8100 gives 9.3% and seed 8200 gives 10.3% of the 97
+reconstructed drawings, i.e. 9 and 10 drawings. This report divides by all
+100 drawings per seed (9.0% and 10.0%), because a drawing with no output is a
+failure too.
 
 ```
 PYTHONPATH=src python tools/failure_analysis.py run --seeds 8100 8200 --n 100 --cache outputs/fa_cache.pkl
