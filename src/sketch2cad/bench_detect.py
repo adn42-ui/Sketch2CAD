@@ -29,7 +29,12 @@ arcs. Obround cutouts (two arcs) are ground-truth slots.
 
 Command line::
 
-    python -m sketch2cad.bench_detect --n 100 [--shapes classic|varied]
+    python -m sketch2cad.bench_detect --n 100 [--shapes classic|varied|annotated] [--separate | --no-separate]
+
+``--shapes annotated`` is the varied generator plus hand-drafted annotations (dimensions, callouts,
+text). Annotation separation (experimental, ``detect(separate=True)``) is ON by default for
+``--shapes annotated`` and OFF for classic/varied, matching ``detect``'s own default;
+``--separate`` / ``--no-separate`` force it either way. The ground truth is the part only.
 """
 
 from __future__ import annotations
@@ -185,9 +190,13 @@ KINDS = {
 }
 
 
-def score_sample(seed: int, i: int, shapes: str = "classic") -> dict:
+def config_for(shapes: str):
+    return {"classic": None, "varied": GeneratorConfig.varied(), "annotated": GeneratorConfig.annotated()}[shapes]
+
+
+def score_sample(seed: int, i: int, shapes: str = "classic", separate: bool = False) -> dict:
     rng = np.random.default_rng([seed, i])
-    pattern = generate_pattern(rng, GeneratorConfig.varied() if shapes == "varied" else None)
+    pattern = generate_pattern(rng, config_for(shapes))
     info = make_render_info(pattern, 4.0, margin_mm=float(rng.uniform(15, 40)))
     sketch, style = sketchify(pattern, info, rng)
     photo, _, _ = photograph(sketch, rng)
@@ -199,7 +208,7 @@ def score_sample(seed: int, i: int, shapes: str = "classic") -> dict:
     row["ok"] = True
     frame = PageFrame(info, result.page.shape[1] / sketch.shape[1], result.page.shape[0] / sketch.shape[0])
     t0 = time.perf_counter()
-    det = detect(result.mask)
+    det = detect(result.mask, separate=separate)
     row["time"] = time.perf_counter() - t0
     gt = ground_truth_in_page(pattern, frame)
     for kind, (attr, fn) in KINDS.items():
@@ -276,9 +285,15 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Benchmark feature detection on synthetic photos.")
     parser.add_argument("--n", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1000)
-    parser.add_argument("--shapes", choices=("classic", "varied"), default="classic")
+    parser.add_argument("--shapes", choices=("classic", "varied", "annotated"), default="classic")
+    sep = parser.add_mutually_exclusive_group()
+    sep.add_argument("--separate", dest="separate", action="store_true", default=None,
+                     help="force experimental annotation separation on")
+    sep.add_argument("--no-separate", dest="separate", action="store_false",
+                     help="detect on all ink (no annotation separation)")
     args = parser.parse_args(argv)
-    print(summarise([score_sample(args.seed, i, args.shapes) for i in range(args.n)]))
+    separate = (args.shapes == "annotated") if args.separate is None else args.separate
+    print(summarise([score_sample(args.seed, i, args.shapes, separate) for i in range(args.n)]))
 
 
 if __name__ == "__main__":

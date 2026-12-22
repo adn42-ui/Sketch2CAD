@@ -33,7 +33,8 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .ink.classical import classify_ink
+from .ink.classes import BEND, CUT, InkClasses, TextBox
+from .ink.classical import classify_ink, separate_annotations
 from .primitives import (  # noqa: F401  (re-exported for compatibility)
     ArcSegment,
     Circle,
@@ -64,10 +65,22 @@ class Detections:
     arcs: list[ArcSegment] = field(default_factory=list)
     stroke_width: float = 0.0
     drawing_size: float = 0.0
+    #: Word boxes of the handwritten text found among the ink (page px; see ``ink.classes.TextBox``).
+    text_boxes: list[TextBox] = field(default_factory=list)
+    #: Per-pixel ink classes (cut / bend / dimension / text) behind the detections; None without separation.
+    ink_classes: InkClasses | None = None
 
 
-def detect(mask: np.ndarray, seed: int = 0) -> Detections:
-    """Detect holes, slots, bend lines and cut lines in an ink mask (255 = ink)."""
+def detect(mask: np.ndarray, seed: int = 0, separate: bool = False) -> Detections:
+    """Detect holes, slots, bend lines and cut lines in an ink mask (255 = ink).
+
+    With ``separate=True`` (experimental, off by default: WP8 has not met its acceptance targets and
+    it can still change results on some drawings without annotations) the annotations (dimension
+    graphics and handwritten text) are first
+    taken out of the ink (``ink.classical.separate_annotations``) and only the part ink is analysed;
+    ``Detections.text_boxes`` and ``ink_classes`` report what was taken out. A drawing without
+    annotations goes through unchanged.
+    """
     binary = (mask > 0).astype(np.uint8)
     out = Detections()
     if not binary.any():
@@ -75,11 +88,24 @@ def detect(mask: np.ndarray, seed: int = 0) -> Detections:
     w = estimate_stroke_width(binary)
     ys, xs = np.nonzero(binary)
     size = float(math.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
+    full_bends: list[Segment] = []
+    if separate:
+        classes = separate_annotations(binary, w, size)
+        out.ink_classes, out.text_boxes = classes, classes.text_boxes
+        if (classes.labels > CUT).any() and (classes.labels == CUT).any():  # something was taken out
+            full_bends = _protect_bend_dashes(classes, binary, w, size)
+            binary = classes.part_ink()
+            ys, xs = np.nonzero(binary)
+            size = float(math.hypot(xs.max() - xs.min(), ys.max() - ys.min()))
     out.stroke_width, out.drawing_size = w, size
 
     routing = classify_ink(binary, w, size)
     out.holes, out.slots, out.bend_lines = routing.holes, routing.slots, routing.bend_lines
+    if full_bends:  # bend lines are found on the full ink: separation never costs a bend line
+        out.bend_lines = full_bends
     solid_mask = routing.solid_mask
+    if out.ink_classes is not None and out.bend_lines:
+        _mark_bends(out.ink_classes, out.bend_lines, w, binary)
 
     pts = skeleton_points(solid_mask)
     if len(pts) and out.bend_lines:
@@ -113,6 +139,31 @@ def detect(mask: np.ndarray, seed: int = 0) -> Detections:
     # Bend lines run edge to edge: stretch each to the outline it crosses.
     out.bend_lines = [extend_to_cut_lines(b, out.cut_lines, 0.6 * size) for b in out.bend_lines]
     return out
+
+
+def _protect_bend_dashes(classes: InkClasses, binary: np.ndarray, w: float, size: float) -> list[Segment]:
+    """Dashes that classical routing groups into a bend line stay part ink: the separator may have taken
+    some of them for text or dimension graphics. (The routing is run on the full ink only for drawings
+    where the separator took something out.)"""
+    pre = classify_ink(binary, w, size)
+    if not pre.bend_lines:
+        return []
+    guard = np.zeros(binary.shape, np.uint8)
+    thick = int(round(2 * (1.5 * w + 0.005 * size)))
+    for b in pre.bend_lines:
+        cv2.line(guard, (int(round(b.p0[0])), int(round(b.p0[1]))), (int(round(b.p1[0])), int(round(b.p1[1]))), 1, thick)
+    back = (guard > 0) & (binary > 0) & (classes.labels > CUT)
+    classes.labels[back] = CUT
+    return pre.bend_lines
+
+
+def _mark_bends(classes: InkClasses, bend_lines: list[Segment], w: float, part: np.ndarray) -> None:
+    """Relabel the part ink that lies along detected bend lines as BEND."""
+    band = np.zeros(part.shape, np.uint8)
+    for b in bend_lines:
+        cv2.line(band, (int(round(b.p0[0])), int(round(b.p0[1]))), (int(round(b.p1[0])), int(round(b.p1[1]))), 1,
+                 max(1, int(round(1.5 * w))))
+    classes.labels[(band > 0) & (classes.labels == CUT)] = BEND
 
 
 def draw_detections(page: np.ndarray, det: Detections) -> np.ndarray:

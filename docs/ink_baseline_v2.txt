@@ -1,0 +1,14 @@
+# bench_ink --n 100 --seed 7400 (WP8 refinement round, E9)
+samples: 100   mean separation time: 1254 ms
+class            gt px   pred px  precision   recall     F1
+cut+bend       4245076   5597118      0.710    0.936  0.807
+dimension      1467794    786507      0.646    0.346  0.451
+text            590554    333853      0.816    0.461  0.589
+confusion (rows ground truth, columns predicted; px):
+             background        cut       bend  dimension       text      other
+cut                   0    3972606          0     241332      31138          0
+bend                  0     380418          0      30020       3616          0
+dimension             0     932809          0     508223      26762          0
+text                  0     311285          0       6932     272337          0
+word recall (>= 80 % of the char boxes inside one predicted box): 191/463 = 0.413
+word box precision (>= 50 % of the box is ground-truth text ink): 211/251 = 0.841

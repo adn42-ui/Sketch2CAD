@@ -108,6 +108,31 @@ Rules:
   - Main errors: digits rejected as "not a character", and 0 read as O.
 - **Note on test-set use:** this was a diagnostic run. The aggregate accuracy and per-digit accuracy (not individual images) were passed on to the retraining work (WP9b). EMNIST test is therefore no longer perfectly untouched. WP9b selects models on a held-out slice of EMNIST *train* only, and reports on EMNIST test once at the end. The real-sketch final test (rule 3) is the clean measure of real-world performance.
 
+## E8. WP8: classical annotation / part-ink separation (all synthetic)
+- **Commit:** a0f3c38 (before this log entry's own commit)
+- **Dataset:** synthetic only. Tuned on annotated seeds 1000-1099 (60 cached, 30 used for scoring). Reported once on unseen seeds: bench_ink annotated seed 7400 n=100; bench_detect classic seed 7000 n=200, varied seed 7100 n=100, annotated seed 7100 n=100.
+- **Conditions:** classical separator (no ML) routes only part ink into detect(); identity when no free-standing text is found.
+- **Results (synthetic, not real-world):**
+  - Pixel separation (bench_ink 7400): text P 0.81 / R 0.59; dimension P 0.61 / R 0.35 (F1 0.44); cut+bend P 0.72 / R 0.93. Word recall 54% (251/463). **Targets (text P,R >= 0.90, dimension F1 >= 0.80) NOT met.**
+  - Classic unannotated (7000, n=200): hole .968, slot .933, bend .918, cut .928; baseline .968/.933/.920/.927, within 0.005.
+  - Varied unannotated (7100): mean F1 0.895 with separation vs 0.903 without (baseline reproduced exactly with --no-separate): **0.008 drop, outside the 0.005 tolerance**.
+  - Annotated (7100) mean F1: 0.708 with separation (hole .711 slot .790 bend .688 cut .644), 0.693 without (hole .594 slot .742 bend .794 cut .644). Target (within 0.03 of varied 0.895) **NOT met**.
+  - Time per drawing: unannotated runs 2.2 s (classic) and 3.5 s (varied) measured while 4 benchmarks ran in parallel, so the 1.3x criterion is not reliably measured; separation itself is about 0.12 s on unannotated drawings and 0.4 s on annotated.
+
+## E9. WP8 refinement round: strict acceptance, bend protection (all synthetic)
+- **Commit:** c4ed6bd (code under test; this entry committed after it)
+- **Dataset:** synthetic only. Tuned on seeds 1000-1099 only (annotated 1000, n=40 for detection, 60 cached for pixels; unannotated classic and varied tuning caches, 100 each). Reported once: bench_ink annotated seed 7400 n=100; bench_detect classic seed 7000 n=200, varied seed 7100 n=100, annotated seed 7100 n=100 with and without --no-separate.
+- **Conditions:** separation is accepted only when a dimension line with its text and a terminated end is confirmed, otherwise the drawing passes through unchanged. Words that are hole outlines, circle fragments or fragments lying on a long part edge are rejected. Dashes that classical routing groups into bend lines are restored to part ink, and bend lines are taken from routing on the full ink.
+- **Results (synthetic, not real-world):**
+  - Identity on unannotated tuning drawings: 0 of 100 classic and 0 of 100 varied changed. New test checks 12+12 drawings.
+  - Classic 7000 n=200: hole .968, slot .933, bend .920, cut .927, identical to the baseline.
+  - Varied 7100 n=100: hole .939, slot .937, bend .922, cut .798 (mean 0.899) vs baseline .937/.948/.922/.806 (mean 0.903). Mean is within 0.005 (-0.004) but slot (-0.011) and cut (-0.008) differ: **some reporting-seed drawings still change; not strictly identical.**
+  - Annotated 7100 n=100 with separation: hole .686, slot .782, bend .791, cut .642 (mean 0.725). Without separation: .594/.742/.794/.644 (mean 0.694). Bend F1 is within 0.003 of without separation (met). Varied unannotated mean is 0.899, so the gap to annotated is 0.17 (target 0.03: **missed**).
+  - bench_ink 7400: text P 0.816 / R 0.461 (**missed**; was 0.81/0.59 in E8, lower because stricter acceptance leaves more annotated drawings untouched); dimension P 0.646 / R 0.346, F1 0.451 (**missed**); cut+bend P 0.71 / R 0.94. Word recall 41% (191/463), word-box precision 84%.
+  - Clean serial timing, 20 varied unannotated drawings, nothing else running: detect 1.72 s without separation, 2.12 s with, ratio 1.24 (<= 1.3 met).
+  - Tuning-set annotated detection (seed 1000, n=40): with separation hole .750 slot .750 bend .889 cut .709 (mean .775); without .634/.639/.889/.684 (mean .712).
+- **Missed text, tuning seeds (180 words, 74 missed at E9-tuning state):** small glyphs (height under 1.1% of drawing size) 56, thick strokes (stroke over 30% of glyph height, blobs merge) 60, touching a part or dimension line 25. Many missed words are clean and isolated: the whole drawing was passed through because no confirmed dimension line was found (arrowheads sit inside the line width and are rarely detected).
+
 ## E10. Failure analysis of varied-shape reconstruction (development data)
 - **Commit:** merge of failure analysis on top of acdfaaf (pipeline code unchanged since 9e44105)
 - **Dataset:** synthetic varied, seeds 8100 and 8200, n=100 each (development/validation data, not a test set)
@@ -168,3 +193,8 @@ Rules:
 - **Caveats:** the EMNIST number is on isolated, centred, form-written digits. It says little about messy engineering sketches, and the project owner's handwriting has not been measured.
 - **Reviewer's audit (Opus):** I reran the frozen v0.2 model once on the synthetic test split and once on EMNIST test, to reproduce the reported numbers. Both reproduce exactly (96.44% synthetic all-class; 99.15% / 99.17% EMNIST). No selection or tuning followed.
 - **Acceptance:** EMNIST targets met. **The synthetic all-class target (≥ 97.0%) is missed (96.44%)**, so WP9 stays open. v0.2 is shipped as the default model because it is far better on real handwriting. The remaining errors (0/O, x/×) must be resolved by context in WP10, and the target is re-checked then.
+
+## E12. WP8 merged as an opt-in, experimental feature
+- **Commit:** merge of WP8 (branch at f063d62) into main after E11
+- **Decision (reviewer):** WP8 misses its acceptance targets (E8, E9), and with separation on it still changes results on some unannotated reporting-seed drawings. It is merged with `detect(separate=False)` as the default, so behaviour without annotations is identical to before by construction. `bench_detect --shapes annotated` turns separation on by default, and `--separate` / `--no-separate` force either setting. **WP8 stays open; its targets are not met.**
+- **Verification:** the full test suite, and `bench_detect --shapes varied --n 100 --seed 7100` with the new default compared against `docs/detect_baseline_varied.txt`. Every row is identical (hole .937, slot .948, bend .922, cut .806, arc .456). Full suite: 395 passed.

@@ -36,6 +36,10 @@ Small chamfers and rounded corners can be difficult to distinguish, particularly
 - Corner features smaller than about two pen-stroke widths (roughly 3 mm on a typical phone photo) cannot be measured. They are drawn as sharp corners, and the program warns when it does this.
 - When the outline of a concave part (L, T, U, notches) cannot be closed, the program falls back to the part's outer hull. That loses the notch or step. The program warns when this happens.
 
+## Annotated drawings (dimensions and text on the sketch)
+
+When a drawing carries handwritten dimensions and notes, the detector can mistake text, arrows and dimension lines for part features. On synthetic annotated drawings, mean detection F1 is about 0.69 without separation and 0.73 with the experimental separator, compared with about 0.90 on the same shapes without annotations. The separator (WP8) has not met its targets: it finds only about half of the handwritten text, and it is switched off by default. Expect real annotated sketches to be harder still.
+
 ## Dimension interpretation
 
 Complete engineering dimension recognition, feature association and dimension-driven constraint solving are still under development.
