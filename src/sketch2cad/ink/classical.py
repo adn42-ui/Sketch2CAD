@@ -243,3 +243,6 @@ def classify_ink(binary: np.ndarray, w: float, size: float) -> InkRouting:
             solid_mask[region] = 0
     out.solid_mask = solid_mask
     return out
+
+
+from .separate import separate_annotations  # noqa: E402,F401  (annotation / part separation)
