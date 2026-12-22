@@ -49,6 +49,116 @@ class InkRouting:
     solid_mask: np.ndarray | None = None  # uint8, 1 = solid linework left over
 
 
+def inner_region(comp: np.ndarray) -> np.ndarray | None:
+    """Pixel coordinates (x, y) of the largest paper region enclosed by the ink component ``comp``,
+    or None if the component encloses no paper (an open stroke, or a ring closed up by a thick pen)."""
+    m = np.pad((comp > 0).astype(np.uint8), 1)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(1 - m, connectivity=4)
+    best, best_area = None, 0
+    for k in range(1, n):
+        x, y, bw, bh, area = stats[k]
+        if x == 0 or y == 0 or x + bw == m.shape[1] or y + bh == m.shape[0]:
+            continue  # touches the border: outside paper
+        if area > best_area:
+            best, best_area = k, area
+    if best is None:
+        return None
+    ys, xs = np.nonzero(lab == best)
+    return np.column_stack([xs, ys]).astype(np.float64) - 1.0
+
+
+#: Smallest inner opening (px, short side) on which the end shape can be judged at all.
+MIN_INNER_SIDE = 6.0
+#: From this short side (px) on the finer end test is used as well.
+FINE_INNER_SIDE = 20.0
+#: End-cap width ratios (see ``inner_end_ratios``) above which the opening has square ends. Calibrated on
+#: the synthetic generator, tuning seeds 1000-1099 (openings of 20 px or more): round holes and obround
+#: slots give at most 0.60 / 0.77 at depth 0.075 / 0.15 of the short side (ideal 0.53 / 0.71); rounded
+#: rectangular cutouts give 0.56-0.71 / 0.76-0.85 and sharp rectangles about 1. Smaller openings (6-20 px)
+#: are noisier (round holes up to 0.83 at depth 0.15), so only a clearly square verdict is taken there.
+SQUARE_RATIO_FINE = 0.63   # at depth 0.075, openings of FINE_INNER_SIDE or more
+SQUARE_RATIO_COARSE = 0.80  # at depth 0.15, openings of FINE_INNER_SIDE or more
+SQUARE_RATIO_SMALL = 0.88   # at depth 0.15, openings from MIN_INNER_SIDE up
+
+
+def inner_end_ratios(inner: np.ndarray) -> tuple[float, float, float] | None:
+    """How full the ends of the paper region enclosed by a closed stroke are.
+
+    The region is the part of the sheet that the pen ring surrounds; its shape does not depend on the
+    pen's width. Along the long axis of its minimum-area rectangle, take the slab at each end that is
+    ``d`` times the short side deep and compare its cross width with the full width: a rectangle fills
+    the slab (ratio about 1), a semicircular end cap leaves 2 sqrt(d (1 - d)) (0.53 at d = 0.075, 0.71 at
+    0.15), a rounded rectangle lies in between. Returns (short side in px, ratio at d = 0.075, ratio at
+    d = 0.15), the ratios averaged over both ends, or None if there are too few pixels.
+    """
+    if len(inner) < 20:
+        return None
+    (cx, cy), (rw, rh), ang = cv2.minAreaRect(inner.astype(np.float32))
+    a = math.radians(ang if rw >= rh else ang + 90)
+    u = np.array([math.cos(a), math.sin(a)])
+    v = np.array([-u[1], u[0]])
+    rel = inner - np.array([cx, cy])
+    t, s = rel @ u, rel @ v
+    full = float(np.ptp(s)) + 1.0
+    out = []
+    for d in (0.075, 0.15):
+        depth = max(1.0, d * full)
+        out.append(float(np.mean([(float(np.ptp(s[np.abs(t - end) <= depth])) + 1.0) / full
+                                   for end in (t.max(), t.min())])))
+    return full, out[0], out[1]
+
+
+#: Gaps up to this many stroke widths in a ring (pen skips) are closed to find the paper it surrounds.
+SEAL_GAP_W = 5.0
+
+
+def sealed_inner_region(comp: np.ndarray, w: float) -> np.ndarray | None:
+    """``inner_region`` of a pen ring that may have gaps (a skip of the pen leaves the paper inside
+    connected to the outside): the ring is closed by up to ``SEAL_GAP_W`` stroke widths if need be."""
+    inner = inner_region(comp)
+    if inner is not None:
+        return inner
+    k = int(round(SEAL_GAP_W * w)) | 1
+    sealed = cv2.morphologyEx((comp > 0).astype(np.uint8), cv2.MORPH_CLOSE,
+                              cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    return inner_region(sealed)
+
+
+def opening_is_square(comp: np.ndarray | None, w: float | None = None) -> bool | None:
+    """Does the paper enclosed by the closed ink component have square (not round) ends? None (no verdict)
+    if there is no such paper or it is too small to tell. Used to keep rectangular cutouts out of holes and slots."""
+    if comp is None:
+        return None
+    inner = inner_region(comp) if w is None else sealed_inner_region(comp, w)
+    ratios = None if inner is None else inner_end_ratios(inner)
+    if ratios is None or ratios[0] < MIN_INNER_SIDE:
+        return None
+    full, r_fine, r_coarse = ratios
+    if full >= FINE_INNER_SIDE:
+        return r_fine > SQUARE_RATIO_FINE or r_coarse > SQUARE_RATIO_COARSE
+    return r_coarse > SQUARE_RATIO_SMALL
+
+
+def ring_radius(comp: np.ndarray, fit_r: float, w: float) -> float:
+    """Centre-line radius of a closed pen ring from its ink area (stroke-width model).
+
+    A ring of centre-line radius ``r`` and stroke width ``t`` has paper area ``A_in = pi (r - t/2)^2`` inside
+    and ink area ``A_ink = 2 pi r t``, so ``sqrt(A_in / pi) = r - t/2`` and ``sqrt((A_in + A_ink) / pi) = r + t/2``
+    whatever ``t`` is: their mean is ``r``. The radius of a circle fitted to the skeleton instead comes out
+    small by an amount that grows with the stroke width (the thinned stroke drifts to the inner side and the
+    pen wobble pulls a least-squares fit inwards). The area estimate is used when it agrees with the fit
+    to within about a third of a stroke width (otherwise the component holds more than the ring, e.g. a
+    touching dash, or the ring is not closed) and ``fit_r`` is returned unchanged.
+    """
+    inner = inner_region(comp)
+    if inner is None:
+        return fit_r
+    a_in = float(len(inner))
+    a_ink = float((comp > 0).sum())
+    r_area = 0.5 * (math.sqrt(a_in / math.pi) + math.sqrt((a_in + a_ink) / math.pi))
+    return r_area if abs(r_area - fit_r) <= 0.35 * w + 1.0 else fit_r
+
+
 def _try_hole(pts: np.ndarray, w: float, size: float, comp: np.ndarray) -> Circle | None:
     if len(pts) < 12:
         return None
@@ -63,7 +173,9 @@ def _try_hole(pts: np.ndarray, w: float, size: float, comp: np.ndarray) -> Circl
         return None
     if angular_coverage(pts, cx, cy) < 0.75:
         return None
-    return Circle((cx, cy), r)
+    if opening_is_square(comp, w):
+        return None  # square-ish opening: a rectangular cutout, left to the line/arc path
+    return Circle((cx, cy), ring_radius(comp, r, w))
 
 
 #: Below this end radius (in stroke widths) a stroke hides the shape of the ends: no verdict, so
@@ -97,7 +209,7 @@ def _has_round_ends(pts: np.ndarray, center: np.ndarray, direction: np.ndarray, 
     return corner >= 0.40 or (corner >= 0.36 and p90 <= 0.2) or (p90 <= 0.1 and corner >= 0.3)
 
 
-def _try_slot(pts: np.ndarray, w: float, size: float) -> Slot | None:
+def _try_slot(pts: np.ndarray, w: float, size: float, comp: np.ndarray | None = None) -> Slot | None:
     if len(pts) < 20:
         return None
     (cx, cy), (rw, rh), ang = cv2.minAreaRect(pts.astype(np.float32))
@@ -113,6 +225,8 @@ def _try_slot(pts: np.ndarray, w: float, size: float) -> Slot | None:
         return None
     if angular_coverage(pts, cx, cy) < 0.8:  # must be (nearly) closed
         return None
+    if opening_is_square(comp, w):
+        return None  # straight ends: a rectangular cutout, left to the line/arc path
     if radius >= SLOT_VERDICT_R * w and not _has_round_ends(pts, np.array([cx, cy]), direction, half, radius, np.array(
             cv2.boxPoints(((cx, cy), (rw, rh), ang)))):
         # (A stroke that thick relative to the end radius hides the ends' shape: no verdict.)
@@ -202,7 +316,7 @@ def classify_ink(binary: np.ndarray, w: float, size: float) -> InkRouting:
         if hole:
             out.holes.append(hole)
             continue
-        slot = _try_slot(pts, w, size)
+        slot = _try_slot(pts, w, size, comp)
         if slot:
             out.slots.append(slot)
             continue
@@ -233,7 +347,10 @@ def classify_ink(binary: np.ndarray, w: float, size: float) -> InkRouting:
             if len(xs_c) == 0 or max(np.ptp(xs_c), np.ptp(ys_c)) > 0.4 * size:
                 continue  # too big to be a slot or hole (e.g. the outline)
             pts_c = skeleton_points(region)
-            found = _try_hole(pts_c, w, size, region) or _try_slot(pts_c, w, size)
+            # (strokes that do not meet leave the ring open: close it to see the paper it surrounds)
+            sealed = cv2.morphologyEx(region.astype(np.uint8), cv2.MORPH_CLOSE,
+                                      cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * gap + 1,) * 2))
+            found = _try_hole(pts_c, w, size, sealed) or _try_slot(pts_c, w, size, sealed)
             if isinstance(found, Circle):
                 out.holes.append(found)
             elif isinstance(found, Slot):

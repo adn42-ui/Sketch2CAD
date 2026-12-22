@@ -12,3 +12,33 @@ all features by ink:
 arc          153   106      0.557    0.386  0.456        0.784
 arcs: 180 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 1 predicted arcs on them ignored
 mean detect() time per drawing: 1785 ms
+
+=== 2026-12-22: after detection fixes (docs/detection_fixes.md), synthetic data, varied shapes ===
+--- bench_detect --shapes varied det_varied_7100 (seed 7100, n=100)
+samples: 100   preprocessed: 100
+feature       gt  pred  precision   recall     F1  mean err mm
+hole         313   292      0.993    0.927  0.959        0.113
+slot          97    93      0.978    0.938  0.958        0.164
+bend_line    101   103      0.913    0.931  0.922        0.281
+cut_line    1414  1253      0.888    0.787  0.835        0.180
+all features by ink:
+  marker   precision 0.882  recall 0.738
+  pen      precision 0.911  recall 0.837
+  pencil   precision 0.928  recall 0.852
+arc          153   132      0.553    0.477  0.512        0.760
+arcs: 180 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 0 predicted arcs on them ignored
+mean detect() time per drawing: 4016 ms
+--- bench_detect --shapes varied det_varied_7300 (seed 7300, n=100)
+samples: 100   preprocessed: 100
+feature       gt  pred  precision   recall     F1  mean err mm
+hole         267   259      0.996    0.966  0.981        0.113
+slot          98    94      0.904    0.867  0.885        0.190
+bend_line     97    96      0.917    0.907  0.912        0.323
+cut_line    1266  1173      0.882    0.817  0.848        0.179
+all features by ink:
+  marker   precision 0.870  recall 0.777
+  pen      precision 0.912  recall 0.867
+  pencil   precision 0.915  recall 0.876
+arc          139    96      0.646    0.446  0.528        0.948
+arcs: 139 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 0 predicted arcs on them ignored
+mean detect() time per drawing: 3271 ms
