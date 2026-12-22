@@ -41,6 +41,7 @@ from .primitives import (  # noqa: F401  (re-exported for compatibility)
     Segment,
     Slot,
     estimate_stroke_width,
+    extend_over_pen_skips,
     extend_to_cut_lines,
     fit_circle,
     find_arcs,
@@ -125,6 +126,7 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = False) -> Detection
     short: list[Segment] = []
     if len(pts):
         segs = ransac_segments(pts, w, size, np.random.default_rng(seed))
+        segs = extend_over_pen_skips(segs, pts, w, size)
         # Chamfers, notch and tab edges are shorter than the RANSAC minimum: they are
         # skeleton paths between the ends of the segments found so far.
         short = recover_short_segments(pts, segs, out.arcs, w, size) if segs else []

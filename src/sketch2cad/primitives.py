@@ -58,6 +58,13 @@ DRAWABLE_RADIUS_FACTOR = 2.0
 #: stroke widths of mean distance-transform value (fillet and chamfer are nearly
 #: indistinguishable for tight corners of thick strokes).
 CHAMFER_MARGIN = 0.0
+#: The free arc fit counts as evidence for a fillet over a chamfer from this radius (stroke widths) on.
+ARC_WITNESS_MIN_RADIUS_W = 4.5
+#: A pen skip can cut a short edge into two pieces, each touching only one of its two neighbours: pieces whose
+#: nearest points are closer than this many stroke widths are tried as one edge.
+SHORT_EDGE_BRIDGE_W = 5.0
+#: A straight edge is extended over a pen skip of up to this many stroke widths when ink continues on its line.
+EDGE_SKIP_W = 6.0
 #: An arc must bulge from its chord by at least this many stroke widths (a straight line must not
 #: pass as an arc).
 SAGITTA_W = 1.5
@@ -236,6 +243,47 @@ def ransac_segments(pts: np.ndarray, w: float, size: float, rng: np.random.Gener
             stalls += 1
             remaining = remaining[~inliers]  # drop this clutter and keep looking
     return segments
+
+
+def extend_over_pen_skips(segments: list[Segment], pts: np.ndarray, w: float, size: float) -> list[Segment]:
+    """Stretch each segment's ends along its own line over a pen skip to the ink that continues beyond it.
+
+    RANSAC only accepts pieces longer than ``0.04 size``, so when a skip of the pen cuts an edge, the
+    short remainder behind the gap is left out and the edge is reported short. ``pts`` are the skeleton
+    points; those within the line tolerance of a segment's line and beyond its end, reached without a
+    gap wider than ``EDGE_SKIP_W`` stroke widths, move that end out to the last of them.
+    """
+    if not segments or len(pts) == 0:
+        return list(segments)
+    tol = max(1.5, 0.75 * w)
+    gap = EDGE_SKIP_W * w
+    min_gap = max(3.0, 0.5 * w)  # a break in the skeleton, as opposed to its 1-1.4 px point spacing
+    free = pts[~near_segments(pts, segments, tol + 1.0)]  # skeleton points no segment accounts for
+    if len(free) == 0:
+        return list(segments)
+    out = []
+    for s in segments:
+        p0, p1 = np.array(s.p0), np.array(s.p1)
+        d = (p1 - p0) / max(s.length, 1e-9)
+        n = np.array([-d[1], d[0]])
+        rel = free - p0
+        on_line = np.abs(rel @ n) <= tol
+        t = rel @ d
+        ends = []
+        for sign, t_end in ((1.0, s.length), (-1.0, 0.0)):
+            ahead = np.sort((t[on_line] - t_end) * sign)
+            ahead = ahead[ahead > -0.5 * w]
+            reach, crossed = 0.0, False
+            for a in ahead:
+                if a - reach > gap:
+                    break
+                crossed = crossed or a - reach > min_gap
+                reach = max(reach, float(a))
+            if not crossed:
+                reach = 0.0  # ink that runs on without a gap belongs to the next edge (corner, chamfer)
+            ends.append(max(reach, 0.0))
+        out.append(Segment(tuple(map(float, p0 - d * ends[1])), tuple(map(float, p1 + d * ends[0]))))
+    return out
 
 
 def extend_to_cut_lines(seg: Segment, cut_lines: list[Segment], max_ext: float) -> Segment:
@@ -657,6 +705,16 @@ def fit_tangent_fillet(dt: np.ndarray, P: np.ndarray, d1: np.ndarray, d2: np.nda
     return (r_best, float(best)) if return_score else r_best
 
 
+def arc_ink_score(dt: np.ndarray, arc: ArcSegment, margin: float = 0.1) -> float:
+    """Mean distance-transform value along an arc's middle part (same score as ``fit_tangent_fillet``)."""
+    h, w = dt.shape
+    sweep = arc.sweep_deg
+    ang = np.radians(arc.start_deg + sweep * np.linspace(margin, 1.0 - margin, 13))
+    x = np.clip(np.rint(arc.center[0] + arc.radius * np.cos(ang)).astype(int), 0, w - 1)
+    y = np.clip(np.rint(arc.center[1] + arc.radius * np.sin(ang)).astype(int), 0, h - 1)
+    return float(dt[y, x].mean())
+
+
 def fit_chamfer(dt: np.ndarray, P: np.ndarray, d1: np.ndarray, d2: np.ndarray, s_max: float,
                 n: int = 40) -> tuple[float, float]:
     """Straight cut across a corner with equal legs ``s`` along ``d1`` and ``d2`` from ``P``,
@@ -735,6 +793,11 @@ def refit_corner_arcs(lines: list[Segment], arcs: list[ArcSegment], ink: np.ndar
         r_geom = 0.9 * min(np.linalg.norm(far1 - P), np.linalg.norm(far2 - P)) * math.tan(half)
         r_max = min(1.8 * arc.radius + 2 * w, r_geom)
         r, score = fit_tangent_fillet(dt, P, d1, d2, r_max, tol=0.06 * w, return_score=True)
+        # The tangent construction inherits the wobble of the two fitted lines; the free circle that
+        # ``find_arcs`` fitted to the ink itself is the better witness that a real arc is there.
+        if r >= DRAWABLE_RADIUS_FACTOR * w and arc.radius >= ARC_WITNESS_MIN_RADIUS_W * w:
+            # (only for arcs clear of the chamfer range: a free circle also fits the rounded join of a chamfer)
+            score = max(score, arc_ink_score(dt, arc))
         # A chamfer drawn with a pen can be mistaken for a short arc: if a straight cut
         # across the corner follows the ink clearly better than the best fillet, it is one.
         far_ok = 0.9 * min(np.linalg.norm(far1 - P), np.linalg.norm(far2 - P))
@@ -851,26 +914,18 @@ def recover_short_segments(pts: np.ndarray, segments: list[Segment], arcs: list[
     owner = np.array(owner)
     node_tree = cKDTree(nodes)
     anchor = 2.5 * w + 3.0
-    n_comp, lab = connected_components(
-        _radius_graph(rest, 1.5 + 1e-6), directed=False)
-    out: list[Segment] = []
-    for c in range(n_comp):
-        cp = rest[lab == c]
-        if len(cp) < 4:
-            continue
-        path = _longest_path(cp, 1.5 + 1e-6)
+    n_comp, lab = connected_components(_radius_graph(rest, 1.5 + 1e-6), directed=False)
+
+    def evaluate(path: np.ndarray) -> list[Segment] | None:
+        """Short edge(s) along the ordered skeleton ``path``, or None if it does not run between two edges."""
         if len(path) < 3:
-            continue
-        ends = (path[0], path[-1])
+            return None
         near = []
-        for e in ends:
+        for e in (path[0], path[-1]):
             idx = node_tree.query_ball_point(e, anchor)
             if not idx:
-                near = None
-                break
+                return None
             near.append(idx)
-        if near is None:
-            continue
         # nearest pair of anchor nodes (one per end) that belong to different segments/arcs
         best = None
         for i0 in near[0]:
@@ -881,13 +936,44 @@ def recover_short_segments(pts: np.ndarray, segments: list[Segment], arcs: list[
                 if best is None or dd < best[0]:
                     best = (dd, i0, i1)
         if best is None or best[0] < 2.5 * w:
-            continue  # not between two different edges, or too short to tell from a stroke join
+            return None  # not between two different edges, or too short to tell from a stroke join
         if len(path) < 0.3 * best[0]:
-            continue
+            return None
         n0 = sorted({int(owner[k]) for k in near[0]})
         n1 = sorted({int(owner[k]) for k in near[1]})
-        out += _path_to_segments(path, w, [segments[k] for k in n0 if k < len(segments)],
+        return _path_to_segments(path, w, [segments[k] for k in n0 if k < len(segments)],
                                  [segments[k] for k in n1 if k < len(segments)])
+
+    out: list[Segment] = []
+    pending: dict[int, np.ndarray] = {}  # component -> its ordered path, for pieces that stand alone as no edge
+    for c in range(n_comp):
+        cp = rest[lab == c]
+        if len(cp) < 4:
+            continue
+        path = _longest_path(cp, 1.5 + 1e-6)
+        res = evaluate(path)
+        if res is None:
+            pending[c] = path
+        else:
+            out += res
+    # Pieces left over: a pen skip may have cut an edge in two. Join pieces that nearly touch.
+    gap = SHORT_EDGE_BRIDGE_W * w
+    used: set[int] = set()
+    keys = list(pending)
+    for ai, a in enumerate(keys):
+        for b in keys[ai + 1:]:
+            if a in used or b in used:
+                continue
+            pa, pb = pending[a], pending[b]
+            # join the two nearest ends (pa runs towards the gap, pb away from it)
+            d, pa, pb = min(((math.dist(x[-1], y[0]), x, y) for x in (pa, pa[::-1]) for y in (pb, pb[::-1])),
+                            key=lambda t: t[0])
+            if d > gap:
+                continue
+            res = evaluate(np.vstack([pa, pb]))
+            if res is not None:
+                out += res
+                used.update((a, b))
     return out
 
 
