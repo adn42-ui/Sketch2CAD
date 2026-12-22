@@ -109,7 +109,7 @@ Rules:
 - **Note on test-set use:** this was a diagnostic run. The aggregate accuracy and per-digit accuracy (not individual images) were passed on to the retraining work (WP9b). EMNIST test is therefore no longer perfectly untouched. WP9b selects models on a held-out slice of EMNIST *train* only, and reports on EMNIST test once at the end. The real-sketch final test (rule 3) is the clean measure of real-world performance.
 
 ## E11. WP9b: character recogniser v0.2 (EMNIST digits in training, real-handwriting augmentation)
-- **Commit:** COMMIT_PLACEHOLDER; model `models/char_cnn.pt` v0.2 (433,380 parameters, 1.75 MB)
+- **Commit:** dde2d17; model `models/char_cnn.pt` v0.2 (433,380 parameters, 1.75 MB)
 - **Dataset version:**
   - Synthetic: same cache as E6. Train seeds 0–99,999 (181,324 crops), val seeds 100,000+ (26,705 crops), test seeds 200,000+ (36,182 crops).
   - EMNIST digits **train** (official NIST release, 240,000 digits): a fixed random 10% slice (24,000, `default_rng(0)` permutation) is held out as validation. The other 216,000 form the training pool. Half of the pool is converted with ±15% box jitter, half with exact ink boxes. Validation is unjittered.
