@@ -246,6 +246,14 @@ def _group_words(comps: list[Comp], w: float, size: float):
     return words, left
 
 
+def _clean_word(pieces: list[Comp], g: list[int], H: float, w: float) -> bool:
+    """A word that can be claimed without any dimension line to vouch for it: several glyphs, none a sliver."""
+    if len(g) < NOTE_MIN_GLYPHS:
+        return False
+    mx = max(pieces[i].short for i in g)
+    return mx >= 0.28 * H and mx >= 1.4 * w
+
+
 def _solid_bar(c: Comp) -> bool:
     """A convex, nearly filled elongated shape (a thick dash, a slot drawn with a marker): not handwriting."""
     hull = cv2.convexHull(c.pts.astype(np.float32))
@@ -603,7 +611,9 @@ def _paint(mask: np.ndarray, c: Comp) -> None:
     mask[p[:, 1], p[:, 0]] = 1
 
 
-MIN_NOTE_WORDS = 10**9  # text-only acceptance disabled: it let broken pencil edges through on unannotated drawings
+MERGE_MIN_LEN, MERGE_GAP = 2.0, 6.0  # collinear long segments with a gap of up to MERGE_GAP glyph heights are one line
+CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most this many glyph heights
+NOTE_MIN_WORDS, NOTE_MIN_GLYPHS = 1, 3  # text-only acceptance: at least this many clean words of at least this many glyphs
 
 
 def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasses:
@@ -638,6 +648,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
         s_.thick = _seg_thickness(dt, s_, w)
         bands |= _seg_band(shape, s_, 0.5 * s_.thick + 1.6)
     rest = binary & ((1 - bands) | text1)
+    DEBUG["bands"] = bands
     pieces = components(rest)
 
     # ---- 3. words on the pieces
@@ -678,6 +689,23 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
         return False
 
     words = [g for g in words if not _on_line(g)]
+    # A piece that came out of a closed outline (a slot or cutout cut open by the line removal) is not a glyph.
+    lab1 = np.zeros(shape, np.int32)
+    for k_, c_ in enumerate(comps):
+        lab1[c_.pts[:, 1].astype(int), c_.pts[:, 0].astype(int)] = k_ + 1
+
+    def _from_outline(g):
+        for i in g:
+            q = pieces[i].pts[0].astype(int)
+            k_ = int(lab1[q[1], q[0]]) - 1
+            if k_ < 0:
+                continue
+            par = comps[k_]
+            if par.ring is None and 1.8 * H < par.long <= 0.5 * size and (_has_loop(par, w) or _outline_like(par)):
+                return True
+        return False
+
+    words = [g for g in words if not _from_outline(g)]
     if not words:
         return _identity(binary)
     lone = [i for i in lone if i not in {j for g in words for j in g}]
@@ -694,12 +722,21 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
             _paint(text0, pieces[i])
     text0 = cv2.dilate(text0, np.ones((5, 5), np.uint8))
     _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary, text0)
-    if not any(s_.kind == "dim" and s_.feat and s_.feat.get("strong") for s_ in segs):
-        if len(words) < MIN_NOTE_WORDS:
-            return _identity(binary)  # no confirmed dimension line and hardly any text: not annotated
-        for s_ in segs:  # text only: without a confirmed dimension line nothing is claimed as graphics
+    confirmed = any(s_.kind == "dim" and s_.feat and s_.feat.get("strong") for s_ in segs)
+    if not confirmed:
+        # no confirmed dimension line: only clean multi-glyph words are claimed, nothing is claimed as graphics
+        keep = [k for k, g in enumerate(words) if _clean_word(pieces, g, H, w)]
+        if len(keep) < NOTE_MIN_WORDS:
+            return _identity(binary)
+        words = [words[k] for k in keep]
+        boxes = [boxes[k] for k in keep]
+        in_word = {i for g in words for i in g}
+        for s_ in segs:
             s_.kind = "cut"
     extra_words = _lone_glyphs(segs, pieces, lone, boxes, in_word, H)
+    if CLUSTER_GAP > 0 and confirmed:
+        taken = in_word | {i for g in extra_words for i in g}
+        extra_words += _cluster_words(pieces, taken, segs, H, w, size, _from_outline)
     for g in extra_words:
         words.append(g)
         boxes.append(_word_box(pieces, g, _glyph_h(pieces, g)))
@@ -821,7 +858,8 @@ def _merge_over_text(segs: list[Seg], boxes: list[TextBox], H: float, w: float) 
                     if gap_lo - 0.5 * H <= t_ <= gap_hi + 0.5 * H and p_ <= 1.6 * H:
                         hit = True
                         break
-                if not hit or gap_hi - gap_lo > 5 * H:
+                long_pair = min(a.length, b.length) >= MERGE_MIN_LEN * H and gap_hi - gap_lo <= MERGE_GAP * H
+                if not (hit or long_pair) or gap_hi - gap_lo > max(5.0, MERGE_GAP) * H:
                     continue
                 lo_t, hi_t = min(0.0, ta), max(a.length, tb)
                 segs[i] = Seg(a.p0 + a.d * lo_t, a.p0 + a.d * hi_t, max(a.thick, b.thick))
@@ -909,8 +947,10 @@ def _classify_segments(segs, boxes, pieces, in_word, H, w, size, dt, binary=None
         p0, p1 = _end_profile(s, 0, side_ink, H, w), _end_profile(s, 1, side_ink, H, w)
         s.feat.update(ends=(p0, p1))
         good = [p in ("arrow", "ext") for p in (p0, p1)]
-        s.feat["strong"] = bool(txt and any(good) and "T" not in (p0, p1))
-        if score >= 3.0 or (txt and npiece + ncross >= 1 and npiece >= 1):
+        both = False and all(good) and s.length >= 3.0 * H
+        s.feat["both"] = both
+        s.feat["strong"] = bool((txt and any(good) and "T" not in (p0, p1)) or both)
+        if score >= 3.0 or (txt and npiece + ncross >= 1 and npiece >= 1) or both:
             s.kind = "dim"
     dims = [s for s in segs if s.kind == "dim"]
     queue = [t for t in segs if t.kind == "cut"]
@@ -996,6 +1036,56 @@ def _lone_glyphs(segs, pieces, lone, boxes, in_word, H) -> list[list[int]]:
             if 0.15 * s.length <= a <= 0.85 * s.length and p <= 1.0 * H and 0.45 * H <= c.long <= 1.6 * H and c.short >= 0.25 * H:
                 out.append([i])
                 break
+    return out
+
+
+def _cluster_words(pieces: list[Comp], taken: set[int], segs: list[Seg], H: float, w: float, size: float,
+                   from_outline) -> list[list[int]]:
+    """Words made of glyph fragments that the row grouping could not use (pen dropouts break a glyph into
+    several small pieces): small pieces that are not arrowheads, rings or long strokes are linked when
+    their gaps are short; a cluster about one text line high and a few glyphs long is a word."""
+    dims = [s_ for s_ in segs if s_.kind != "cut"]
+    cand = []
+    for i, c in enumerate(pieces):
+        if i in taken or c.hole or c.ring is not None or c.n < max(4, 0.25 * w * w) or c.long > 1.8 * H:
+            continue
+        if any(np.hypot(*(c.center - e)) <= 0.9 * H + 0.5 * c.long for s_ in dims for e in (s_.p0, s_.p1)):
+            continue  # arrowhead, tick or dot
+        cand.append(i)
+    if len(cand) < 2:
+        return []
+    bx0 = np.array([pieces[i].x0 for i in cand], float)
+    by0 = np.array([pieces[i].y0 for i in cand], float)
+    bx1 = np.array([pieces[i].x1 for i in cand], float)
+    by1 = np.array([pieces[i].y1 for i in cand], float)
+    gx = np.maximum(0, np.maximum(bx0[:, None], bx0[None]) - np.minimum(bx1[:, None], bx1[None]))
+    gy = np.maximum(0, np.maximum(by0[:, None], by0[None]) - np.minimum(by1[:, None], by1[None]))
+    link = np.hypot(gx, gy) <= CLUSTER_GAP * H
+    parent = list(range(len(cand)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for i, j in zip(*np.nonzero(np.triu(link, 1))):
+        parent[find(i)] = find(j)
+    groups: dict[int, list[int]] = {}
+    for k in range(len(cand)):
+        groups.setdefault(find(k), []).append(cand[k])
+    out = []
+    for g in groups.values():
+        if len(g) < 2:
+            continue
+        pts = np.vstack([pieces[i].pts for i in g]).astype(np.float32)
+        (_, _), (rw, rh), _ = cv2.minAreaRect(pts)
+        L, S = max(rw, rh) + 1, min(rw, rh) + 1
+        if not (0.5 * H <= S <= 1.9 * H and 1.0 * H <= L <= 14 * H):
+            continue
+        if from_outline(g) or _circle_like(pieces, g, H):
+            continue
+        out.append(g)
     return out
 
 
