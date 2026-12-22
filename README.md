@@ -285,9 +285,11 @@ Sketch2CAD is an experimental engineering software project. Reconstructed drawin
 
 Accurate physical dimensions require reliable calibration or explicitly provided measurements. The system is not intended to replace professional engineering judgment or manufacturing quality-control procedures.
 
+Measured performance, what each number means, and known weaknesses are listed in [CURRENT_LIMITATIONS.md](CURRENT_LIMITATIONS.md).
+
 ## Project Status
 
-**Currently in development — Phase 1: Data Collection and Synthetic Data Generation.**
+**Currently in development.** A working photo-to-DXF prototype exists for synthetic drawings: general outlines (L, T, U, notches, tabs, chamfers, fillets, cutouts), holes, slots and bend lines. Reading handwritten dimensions and the dimension-driven constraint solver are being built, and collection of real sketches is starting. See [CURRENT_LIMITATIONS.md](CURRENT_LIMITATIONS.md) for measured performance; all of it is synthetic except the EMNIST digit test.
 
 ## Author
 

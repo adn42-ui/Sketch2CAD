@@ -1,0 +1,27 @@
+{
+  "version": "0.1",
+  "charset": "0123456789.,°x×=-ØRUPDNOWTm",
+  "reject_index": 27,
+  "input_size": 32,
+  "n_feats": 4,
+  "parameters": 433380,
+  "epochs": 12,
+  "seed": 0,
+  "train_samples": 181324,
+  "train_seconds": 1457.2,
+  "val": {
+    "acc_all": 0.9743119478225708,
+    "acc_chars": 0.9672801494598389
+  },
+  "train_stats": {
+    "split": "train",
+    "drawings": 1500,
+    "glyph_pages": 1500,
+    "samples": 181324,
+    "fallback_to_sketch": 0,
+    "preprocess_ok": 1500,
+    "errors": 0,
+    "seconds": 533.9
+  },
+  "note": "patches: see sketch2cad.annotate.recognise (group_crops)"
+}

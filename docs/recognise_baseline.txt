@@ -1,0 +1,65 @@
+Character recogniser baseline (held-out test seeds)
+model version 0.1, 433380 parameters, trained 1457.2s on 181324 samples
+test split: 300 drawings + 300 glyph pages, 36182 crops (27831 characters, 8351 reject crops); drawings that fell back from preprocess to the flat sketch: 0/300
+
+== Character accuracy (reject class excluded from the ground truth) ==
+all characters        97.44%  (n=27831)
+  exact GT boxes          97.83%  (n=9277)
+  jittered +-15% boxes    97.25%  (n=18554)
+  rectified photo pages         98.24%  (n=15093)
+  glyph pages (handwriting.py)  96.50%  (n=12738)
+  drawings only (no glyph pages)  98.24%  (n=15093)
+
+== Per-class accuracy ==
+char   n      acc
+'0'      1548  82.82%
+'1'      2286  99.04%
+'2'      1827  98.36%
+'3'      1482  98.85%
+'4'      1332  99.47%
+'5'      2892  98.37%
+'6'      1266  97.95%
+'7'       903  98.89%
+'8'      1107  98.01%
+'9'      1449  99.31%
+'.'      1953  99.80%
+','       387  96.12%
+'°'      1050  99.90%
+'x'       486  88.48%
+'×'       369  86.45%
+'='       495  99.39%
+'-'       387  99.48%
+'Ø'      1272  98.58%
+'R'       729  99.18%
+'U'       855  99.65%
+'P'       885  99.44%
+'D'       603  98.84%
+'N'       585  98.63%
+'O'       360  80.56%
+'W'       369 100.00%
+'T'       540  98.70%
+'m'       414 100.00%
+
+== Top confusions (true -> predicted, count) ==
+'0' -> 'O': 246
+'O' -> '0': 70
+'x' -> '×': 54
+'×' -> 'x': 50
+'5' -> '9': 14
+'2' -> '7': 12
+'6' -> '8': 11
+',' -> '.': 9
+'5' -> '6': 8
+'0' -> '8': 7
+'Ø' -> '9': 6
+'3' -> '1': 6
+
+== Reject class ('not a character') ==
+precision 0.9978  recall 0.9966  F1 0.9972  (tp 8323, fp 18, fn 28)
+  characters wrongly rejected, exact boxes: 5/9277
+  characters wrongly rejected, jittered boxes: 13/18554
+
+CPU inference: 0.266 ms per crop (batched, 36182 crops)
+
+== EMNIST digits ==
+no EMNIST/MNIST idx files found under data/raw/emnist; skipped (nothing is downloaded)

@@ -40,3 +40,11 @@ Thumbs.db
 # Real photos and labels: private, never commit (see docs/real_data.md)
 data/real/*
 !data/real/README.md
+
+# Dataset caches (rebuilt with sketch2cad.annotate.dataset)
+data/cache/*
+!data/cache/.gitkeep
+
+# The shipped character recogniser is small enough to commit
+!models/char_cnn.pt
+!models/char_cnn.json
