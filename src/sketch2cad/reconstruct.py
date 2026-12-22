@@ -207,6 +207,9 @@ def _clip_line_to_polygon(seg: Segment, poly: np.ndarray) -> Segment | None:
 # --------------------------------------------------------------------------- #
 
 
+_CLUSTER_STROKES = 1.0  # parallel edges closer than this many stroke widths are one line
+
+
 class _Degenerate(Exception):
     """A loop collapsed (too few corners) while being shaped."""
 
@@ -332,11 +335,13 @@ def _snap_tolerance(base_deg: float, length: float, stroke: float) -> float:
 
 
 def _shape_loop(items: list[_Item], snap_deg: float, chamfer_deg: float, grid: float | None,
-                min_corner: float, stroke: float = 0.0) -> list[Line | Arc]:
+                min_corner: float, stroke: float = 0.0,
+                dropped: list[tuple[str, float]] | None = None) -> list[Line | Arc]:
     """Clean one loop (see the module docstring, step 4). Works in a y-up frame.
 
     ``grid`` None means no rounding (used to measure extents); ``min_corner`` is the
     smallest fillet radius / chamfer leg that is kept and ``stroke`` the pen width, both in the frame's units.
+    Corner features turned into sharp corners are appended to ``dropped`` as ("radius" | "chamfer", size).
     """
     n = len(items)
     if n < 3:
@@ -353,9 +358,16 @@ def _shape_loop(items: list[_Item], snap_deg: float, chamfer_deg: float, grid: f
             if prv.kind == "line" and nxt.kind == "line":
                 u, w = unit_dir[pi], unit_dir[ni]
                 turn = math.degrees(math.atan2(_cross(u, w), float(u @ w)))
+                if it.radius < min_corner and 30 <= abs(turn) <= 165:
+                    role.append("drop")  # smaller than a pen stroke, however badly it fits a fillet
+                    if dropped is not None:
+                        dropped.append(("radius", it.radius))
+                    continue
                 if (turn > 0) == it.ccw and 15 <= abs(turn) <= 165 and abs(abs(turn) - it.sweep) <= 25:
                     if it.radius < min_corner:
                         role.append("drop")
+                        if dropped is not None:
+                            dropped.append(("radius", it.radius))
                     else:
                         role.append("fillet")
                         fillet_r[i] = it.radius
@@ -371,6 +383,8 @@ def _shape_loop(items: list[_Item], snap_deg: float, chamfer_deg: float, grid: f
                 u, w = unit_dir[pi], unit_dir[ni]
                 if abs(math.degrees(math.atan2(_cross(u, w), float(u @ w)))) >= 60:
                     role.append("drop")
+                    if dropped is not None:
+                        dropped.append(("chamfer", length / math.sqrt(2)))
                     continue
             role.append("line")
 
@@ -421,6 +435,25 @@ def _shape_loop(items: list[_Item], snap_deg: float, chamfer_deg: float, grid: f
             lines[i] = (np.array([k, 0.0]), d2)
         else:
             lines[i] = (mid, d)
+
+    # ---- parallel edges at (nearly) the same position are one line: take their mean position ---- #
+    if stroke > 0 and _CLUSTER_STROKES > 0:
+        for axis in (0, 1):  # 0: vertical edges (x), 1: horizontal edges (y)
+            ids = [i for i, (p_, d_) in lines.items() if abs(d_[axis]) < 1e-12 and abs(d_[1 - axis]) > 0.5]
+            ids.sort(key=lambda i: lines[i][0][axis])
+            group: list[int] = []
+            for i in ids + [None]:
+                if group and (i is None or lines[i][0][axis] - lines[group[0]][0][axis] > _CLUSTER_STROKES * stroke):
+                    wts = [float(np.hypot(*(items[g].b - items[g].a))) for g in group]
+                    pos = float(np.average([lines[g][0][axis] for g in group], weights=wts))
+                    pos = float(_grid(pos, grid))
+                    for g in group:
+                        pt = lines[g][0].copy()
+                        pt[axis] = pos
+                        lines[g] = (pt, lines[g][1])
+                    group = []
+                if i is not None:
+                    group.append(i)
 
     # ---- corners ---- #
     allpts = np.array([p for it in items for p in (it.a, it.b)])
@@ -748,9 +781,10 @@ def _reconstruct_graph(graph: SketchGraph, rdet: Detections, det: Detections, pa
 
     # Pass 2 (mm): snap, round, rebuild.
     thr_mm = thr_px / ppm
+    dropped: list[tuple[str, float]] = []
     try:
         boundary = Loop(_shape_loop(_map_items(outer, x0, y0, ppm_x, ppm_y, ppm), opt.angle_snap_deg,
-                                    opt.chamfer_snap_deg, g, thr_mm, det.stroke_width / ppm))
+                                    opt.chamfer_snap_deg, g, thr_mm, det.stroke_width / ppm, dropped))
     except _Degenerate as e:
         warnings.append(f"Outline collapsed after snapping to the grid ({e}).")
         return None
@@ -758,10 +792,15 @@ def _reconstruct_graph(graph: SketchGraph, rdet: Detections, det: Detections, pa
     for k, items in enumerate(inner):
         try:
             cutouts.append(Loop(_shape_loop(_map_items(items, x0, y0, ppm_x, ppm_y, ppm), opt.angle_snap_deg,
-                                            opt.chamfer_snap_deg, g, thr_mm, det.stroke_width / ppm)))
+                                            opt.chamfer_snap_deg, g, thr_mm, det.stroke_width / ppm, dropped)))
         except _Degenerate as e:
             warnings.append(f"An inner loop was dropped ({e}).")
     warnings.extend(graph.warnings)
+    for kind, label in (("radius", "corner radii"), ("chamfer", "chamfers")):
+        sizes = [z for k, z in dropped if k == kind]
+        if sizes:
+            warnings.append(f"{len(sizes)} {label} smaller than {thr_mm:.1f} mm (largest {max(sizes):.1f} mm) were "
+                            "drawn too small to read and became sharp corners.")
 
     holes, slot_loops = _holes_and_slots(rdet, to_mm, ppm, ppm_x, ppm_y, g, warnings)
 
@@ -830,8 +869,9 @@ def _reconstruct_convex(det: Detections, page_shape, opt: ReconstructOptions, ro
     if poly is None:
         return Reconstruction(None, 0.0, rot, warnings + ["Could not find a closed outline in the cut lines."], True)
     if unused:
-        warnings.append(f"{len(unused)} cut line(s) inside the outline were ignored (internal cut lines "
-                        "other than holes and slots are not supported in the convex fallback).")
+        warnings.append(f"{len(unused)} unconnected cut line(s) lie inside the outline and were ignored: the outline is "
+                        "probably concave and a notch or step was probably lost (the convex fallback can only "
+                        "produce a convex outline, so do not trust this shape).")
 
     ppm_x, ppm_y = _scale(opt, float(np.ptp(poly[:, 0])), float(np.ptp(poly[:, 1])), page_shape, warnings)
     ppm = (ppm_x + ppm_y) / 2
@@ -920,6 +960,9 @@ def reconstruct(det: Detections, page_shape: tuple[int, int], options: Reconstru
             continue
         if k:
             local.append("Joined split outline edges before building the graph.")
+            if graph.dangling:
+                local.append(f"{len(graph.dangling)} unconnected cut line(s) lie inside the outline: the part probably "
+                             "has a notch or step that was lost when the outline was joined across the gap.")
         if any("missing outline edge" in w for w in graph.warnings):
             # An outline that only closes through a bend line is more likely a gap in the drawing than a
             # dashed outline edge: prefer the other methods and keep this one as a last resort.
@@ -930,7 +973,7 @@ def reconstruct(det: Detections, page_shape: tuple[int, int], options: Reconstru
         rec.warnings = warnings + local
         return rec
 
-    warnings.append("The sketch graph has no usable closed outer loop: fell back to the convex-hull outline.")
+    warnings.append("The sketch graph has no usable closed outer loop: fell back to the convex-hull outline (a concave part comes out as its hull).")
     try:
         rec = _reconstruct_convex(det, page_shape, opt, rot, warnings)
     except Exception as e:

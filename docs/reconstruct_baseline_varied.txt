@@ -2,19 +2,19 @@
 # Detection on varied shapes is still being improved (WP6); these numbers are bounded by detection, not reconstruction.
 === WIDTH ONLY
 drawings: 100   reconstructed: 98   valid pattern: 98.0%   via convex fallback: 9
-outline IoU            mean 0.9242   median 0.9866   p10 0.6912   min 0.3375
+outline IoU            mean 0.9243   median 0.9867   p10 0.6912   min 0.3375
 outline Hausdorff      mean 11.68 mm   median 3.71   p90 30.64   bias +11.68
 outline topology right 35.7% of drawings (corner features under 2 stroke widths ignored; median threshold 2.97 mm)
-outline height error   mean 5.96 mm   median 1.00   p90 14.30   bias +5.96
-hole centre error      mean 0.43 mm   median 0.00   p90 1.12   bias +0.43
+outline height error   mean 5.95 mm   median 1.00   p90 14.30   bias +5.95
+hole centre error      mean 0.42 mm   median 0.00   p90 1.12   bias +0.42
 hole diameter error    mean 0.08 mm   median 0.00   p90 0.50   bias -0.08
 hole diameter exact    83.1%
-slot centre error      mean 0.51 mm   median 0.00   p90 1.46   bias +0.51
+slot centre error      mean 0.52 mm   median 0.00   p90 1.46   bias +0.52
 slot length error      mean 0.27 mm   median 0.00   p90 0.50   bias -0.09
 slot width error       mean 0.33 mm   median 0.50   p90 0.50   bias +0.33
 bend position error    mean 0.48 mm   median 0.50   p90 1.50   bias +0.48
-cutout centre error    mean 0.44 mm   median 0.25   p90 1.06   bias +0.44
-cutout area error      mean 2.13 %   median 0.15   p90 6.86   bias +2.13
+cutout centre error    mean 0.45 mm   median 0.30   p90 0.84   bias +0.45
+cutout area error      mean 2.17 %   median 0.15   p90 6.86   bias +2.17
 holes                  true 257  found 231  matched 189
 slots                  true 98  found 131  matched 76
 bends                  true 99  found 86  matched 81
@@ -26,7 +26,7 @@ fully correct (legacy) 13.3% of drawings (old definition: counts right, height w
 
 === WIDTH + HEIGHT
 drawings: 100   reconstructed: 98   valid pattern: 98.0%   via convex fallback: 9
-outline IoU            mean 0.9603   median 0.9961   p10 0.8521   min 0.5400
+outline IoU            mean 0.9604   median 0.9963   p10 0.8521   min 0.5400
 outline Hausdorff      mean 8.06 mm   median 3.07   p90 15.66   bias +8.06
 outline topology right 35.7% of drawings (corner features under 2 stroke widths ignored; median threshold 2.95 mm)
 outline height error   mean 0.02 mm   median 0.00   p90 0.00   bias +0.02
@@ -34,7 +34,7 @@ hole centre error      mean 0.43 mm   median 0.00   p90 1.00   bias +0.43
 hole diameter error    mean 0.09 mm   median 0.00   p90 0.50   bias -0.05
 hole diameter exact    81.6%
 slot centre error      mean 0.50 mm   median 0.00   p90 1.18   bias +0.50
-slot length error      mean 0.35 mm   median 0.00   p90 0.60   bias -0.05
+slot length error      mean 0.35 mm   median 0.00   p90 0.60   bias -0.04
 slot width error       mean 0.34 mm   median 0.50   p90 0.50   bias +0.34
 bend position error    mean 0.52 mm   median 0.50   p90 1.50   bias +0.52
 cutout centre error    mean 0.32 mm   median 0.25   p90 0.68   bias +0.32
@@ -53,8 +53,9 @@ GT-driven reconstruction (endpoint noise 3-sigma bound +-0 px, width+height give
 drawings: 200   reconstructed: 200   via convex fallback: 0
 pass (topology + every vertex <= 0.5 mm + cutouts)   100.0%
   topology right                                     100.0%
-  worst vertex error median / p90 / max (mm)         0.00 / 0.00 / 0.00
-  outline IoU median / p10                           1.0000 / 0.9999
+  worst vertex error median / p90 / max (mm)         0.00 / 0.00 / 0.50
+  outline IoU median / p10                           1.0000 / 0.9998
+failures by cause: none
 pass by outline family: L 100% (n=23)  T 100% (n=26)  U 100% (n=20)  notches 100% (n=43)  rectangle 100% (n=53)  tabs 100% (n=35)
 
 GT-driven reconstruction (endpoint noise 3-sigma bound +-0.5 px, width+height given)
@@ -62,7 +63,8 @@ drawings: 200   reconstructed: 200   via convex fallback: 0
 pass (topology + every vertex <= 0.5 mm + cutouts)   100.0%
   topology right                                     100.0%
   worst vertex error median / p90 / max (mm)         0.00 / 0.00 / 0.50
-  outline IoU median / p10                           1.0000 / 0.9999
+  outline IoU median / p10                           1.0000 / 0.9998
+failures by cause: none
 pass by outline family: L 100% (n=23)  T 100% (n=26)  U 100% (n=20)  notches 100% (n=43)  rectangle 100% (n=53)  tabs 100% (n=35)
 
 GT-driven reconstruction (endpoint noise 3-sigma bound +-1 px, width+height given)
@@ -70,22 +72,25 @@ drawings: 200   reconstructed: 200   via convex fallback: 0
 pass (topology + every vertex <= 0.5 mm + cutouts)   97.0%
   topology right                                     98.0%
   worst vertex error median / p90 / max (mm)         0.00 / 0.00 / 2.00
-  outline IoU median / p10                           1.0000 / 0.9997
+  outline IoU median / p10                           1.0000 / 0.9998
+failures by cause: 4 x topology wrong: corner feature within 0.3 mm of the drawable threshold (ambiguous); 2 x vertex 0.5-1 mm: grid rounding (edge and extent noise)
 pass by outline family: L 100% (n=23)  T 100% (n=26)  U 100% (n=20)  notches 93% (n=43)  rectangle 98% (n=53)  tabs 94% (n=35)
 
 GT-driven reconstruction (endpoint noise 3-sigma bound +-1.5 px, width+height given)
 drawings: 200   reconstructed: 200   via convex fallback: 0
 pass (topology + every vertex <= 0.5 mm + cutouts)   91.0%
   topology right                                     95.5%
-  worst vertex error median / p90 / max (mm)         0.00 / 0.50 / 2.06
-  outline IoU median / p10                           1.0000 / 0.9989
+  worst vertex error median / p90 / max (mm)         0.00 / 0.50 / 2.00
+  outline IoU median / p10                           1.0000 / 0.9994
+failures by cause: 9 x vertex 0.5-1 mm: grid rounding (edge and extent noise); 9 x topology wrong: corner feature within 0.3 mm of the drawable threshold (ambiguous)
 pass by outline family: L 100% (n=23)  T 92% (n=26)  U 100% (n=20)  notches 86% (n=43)  rectangle 96% (n=53)  tabs 77% (n=35)
 
 GT-driven reconstruction (endpoint noise 3-sigma bound +-3 px, width+height given)
 drawings: 200   reconstructed: 200   via convex fallback: 0
-pass (topology + every vertex <= 0.5 mm + cutouts)   48.0%
-  topology right                                     89.0%
+pass (topology + every vertex <= 0.5 mm + cutouts)   52.0%
+  topology right                                     90.0%
   worst vertex error median / p90 / max (mm)         0.50 / 1.58 / 3.00
-  outline IoU median / p10                           0.9988 / 0.9935
-pass by outline family: L 57% (n=23)  T 58% (n=26)  U 45% (n=20)  notches 26% (n=43)  rectangle 72% (n=53)  tabs 29% (n=35)
+  outline IoU median / p10                           0.9993 / 0.9931
+failures by cause: 63 x vertex 0.5-1 mm: grid rounding (edge and extent noise); 20 x topology wrong: corner feature within 0.3 mm of the drawable threshold (ambiguous); 9 x vertex > 1 mm: corner feature near the threshold; 4 x vertex > 1 mm: edge noise beyond one grid cell
+pass by outline family: L 57% (n=23)  T 58% (n=26)  U 65% (n=20)  notches 35% (n=43)  rectangle 72% (n=53)  tabs 29% (n=35)
 

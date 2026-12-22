@@ -260,6 +260,8 @@ def test_small_corner_features_become_sharp():
              Segment((500, 300), (100, 300)), Segment((100, 300), (100, 100))]
     p = _rec(_det(lines, [ArcSegment((500 - r, 100 + r), r, 270, 0)], stroke=3.0), width_mm=100, height_mm=50).pattern
     assert p is not None and p.validate() == [] and not _arcs(p) and len(_lines(p)) == 4
+    rec = _rec(_det(lines, [ArcSegment((500 - r, 100 + r), r, 270, 0)], stroke=3.0), width_mm=100, height_mm=50)
+    assert any(w.startswith("1 corner radii smaller than") and "became sharp corners" in w for w in rec.warnings)
 
 
 def test_rectangle_with_rectangular_cutout():
@@ -367,3 +369,37 @@ def test_end_to_end_varied_photos_are_valid_or_none(i):
     from sketch2cad.bench_reconstruct import score_sample
     row = score_sample(seed=8100, i=i, both=True, shapes="varied")  # asserts validity internally
     assert "ok" in row
+
+
+def test_dropped_chamfer_is_reported():
+    # a 3 px chamfer (0.75 mm) with a 3 px pen is not readable
+    pts = [(100, 100), (497, 100), (500, 103), (500, 300), (100, 300)]
+    rec = _rec(_det(_poly_lines(pts), stroke=3.0), width_mm=100, height_mm=50)
+    assert rec.pattern is not None and len(_lines(rec.pattern)) == 4
+    assert any("1 chamfers smaller than" in w and "became sharp corners" in w for w in rec.warnings)
+
+
+def test_no_warning_when_no_corner_feature_is_dropped():
+    rec = _rec(_det(_poly_lines([(100, 100), (500, 100), (500, 300), (100, 300)])), width_mm=100, height_mm=50)
+    assert not any("became sharp corners" in w for w in rec.warnings)
+
+
+def test_fallback_warns_about_lost_notch_or_step():
+    # missing chamfer (graph cannot close) plus an unconnected line inside the part: the convex hull is
+    # used, and the warning says the outline is probably concave and counts the stray line
+    lines = [Segment((100, 100), (460, 100)), Segment((500, 140), (500, 300)),
+             Segment((500, 300), (100, 300)), Segment((100, 300), (100, 100)), Segment((300, 150), (300, 250))]
+    rec = _rec(_det(lines), width_mm=100, height_mm=50)
+    assert rec.pattern is not None and rec.used_fallback
+    assert any("1 unconnected cut line(s)" in w and "probably concave" in w and "notch or step" in w
+               for w in rec.warnings)
+
+
+def test_joined_outline_with_stray_lines_warns():
+    # top edge in two pieces (gap joined), with the notch's two walls left unconnected inside the part
+    lines = [Segment((100, 100), (200, 100)), Segment((340, 100), (500, 100)), Segment((500, 100), (500, 300)),
+             Segment((500, 300), (100, 300)), Segment((100, 300), (100, 100)),
+             Segment((200, 100), (200, 200)), Segment((340, 100), (340, 200))]
+    rec = _rec(_det(lines), width_mm=100, height_mm=50)
+    assert rec.pattern is not None and rec.pattern.validate() == []
+    assert any("notch or step" in w for w in rec.warnings)

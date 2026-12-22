@@ -409,7 +409,31 @@ def score_gt_driven(seed: int, i: int, noise_px: float = 3.0, stroke_px: float =
                  and all(e <= VERTEX_TOL + 1e-6 for e in s["cutout_vertex_err"]))
     cutouts_ok = s["cutouts"][0] == s["cutouts"][1] == s["cutouts"][2]
     row["pass"] = bool(row["topology_ok"] and vertex_ok and cutouts_ok)
+    row["cause"] = None if row["pass"] else _failure_cause(gt, row, s, cutouts_ok)
     return row
+
+
+def _failure_cause(gt: FlatPattern, row: dict, s: dict, cutouts_ok: bool) -> str:
+    """Why a GT-driven drawing failed. A corner feature (chamfer leg or fillet radius, of the outline or a
+    cutout) is "near the threshold" when it is within 0.3 mm of the drawable threshold."""
+    thr = s["drawable_threshold_mm"]
+    sizes = [a.radius for loop in [gt.boundary] + gt.cutouts if loop is gt.boundary or not _is_slot(loop)
+             for a in loop.segments if isinstance(a, Arc)]
+    sizes += [seg.length / math.sqrt(2) for seg in gt.boundary.segments if isinstance(seg, Line)
+              and abs(seg.end.x - seg.start.x) > 1e-6 and abs(seg.end.y - seg.start.y) > 1e-6]
+    near = any(abs(z - thr) <= 0.3 for z in sizes)
+    small = any(0 < z < thr - 0.3 for z in sizes)
+    worst = max([row["outline_vertex_err"]] + list(s["cutout_vertex_err"]))
+    if not row["topology_ok"]:
+        if near:
+            return "topology wrong: corner feature within 0.3 mm of the drawable threshold (ambiguous)"
+        return "topology wrong: smaller corner feature kept" if small else "topology wrong: other"
+    if not cutouts_ok:
+        return "cutout not found"
+    if worst > 1.0:
+        return ("vertex > 1 mm: corner feature near the threshold" if near
+                else "vertex > 1 mm: edge noise beyond one grid cell")
+    return "vertex 0.5-1 mm: grid rounding (edge and extent noise)"
 
 
 def summarise_gt_driven(rows: list[dict], noise_px: float) -> str:
@@ -426,6 +450,14 @@ def summarise_gt_driven(rows: list[dict], noise_px: float) -> str:
     by_shape: dict[str, list[bool]] = {}
     for r in rows:
         by_shape.setdefault(r["shape"], []).append(r["pass"])
+    causes: dict[str, int] = {}
+    for r in rows:
+        if r.get("cause"):
+            causes[r["cause"]] = causes.get(r["cause"], 0) + 1
+        elif not r["ok"]:
+            causes["no pattern"] = causes.get("no pattern", 0) + 1
+    out.append("failures by cause: " + ("none" if not causes else "; ".join(
+        f"{v} x {k}" for k, v in sorted(causes.items(), key=lambda kv: -kv[1]))))
     out.append("pass by outline family: " + "  ".join(f"{k} {100 * np.mean(v):.0f}% (n={len(v)})"
                                                       for k, v in sorted(by_shape.items())))
     return "\n".join(out)
