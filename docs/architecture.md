@@ -86,15 +86,25 @@ class Primitive:                  # one fitted stroke
     support: float                # fraction of the fit backed by ink (0..1)
     residual_px: float
 
-# graph.py
+# graph.py   (implemented, WP3; all coordinates page px, y down)
+class Node:       id: int; xy: tuple[float, float]
+class Edge:       id: int; kind: Literal["line", "arc"]; node_a: int; node_b: int
+                  geometry: Segment | ArcSegment   # runs node_a -> node_b; role: "cut"
+class BendAttachment:  segment: Segment             # ends snapped onto outer-loop edges
+                       edge_a: int | None; edge_b: int | None
 class SketchGraph:
-    nodes: list[Node]             # snapped endpoints / corners: id, xy
-    edges: list[Edge]             # id, primitive, node_a, node_b (None for full circles)
-    outer: list[int]              # edge ids of the outer loop, CCW
-    inner: list[list[int]]        # inner loops (cutouts, holes, slots), CW
-    bends: list[int]              # bend edges, ends attached to outer-loop edges
-    dangling: list[int]           # edges in no loop (reported, not exported)
-
+    nodes: list[Node]             # snapped endpoints / corners
+    edges: list[Edge]
+    outer: list[tuple[int, bool]] # outer loop as (edge_id, reversed), counter-clockwise in the CAD sense:
+                                  # counter-clockwise as seen on the page; with y down the plain shoelace
+                                  # sum is NEGATIVE; SketchGraph.loop_area() returns the CAD-signed area (> 0)
+    inner: list[list[tuple[int, bool]]]  # traced inner loops (rectangular cutouts), clockwise (area < 0)
+    bends: list[BendAttachment]
+    circles: list[Circle]         # holes: passed through from the detector, not traced
+    slots: list[Slot]             # obround slots: passed through, not traced
+    dangling: list[int]           # edges in no closed loop (spurs, strays, internal chords); reported, not exported
+    warnings: list[str]
+build_graph(det: Detections, *, snap_tol=None, extend_tol=None) -> SketchGraph   # to_dict / from_dict
 # annotate/
 class Annotation:
     text: str                     # raw recognised string, e.g. "Ø6"
