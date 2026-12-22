@@ -74,9 +74,11 @@ mm and CAD y-up are used. All are dataclasses with `to_dict`/`from_dict`.
 
 ```python
 # ink/
-class InkClasses:                 # one label per ink pixel
-    labels: np.ndarray            # uint8 HxW: 0 bg, 1 cut, 2 bend, 3 text, 4 dimension line/arrow, 5 other
-    confidence: np.ndarray | None # float HxW, ML only
+class InkClasses:                 # implemented, WP8 (ink/classes.py); one label per ink pixel
+    labels: np.ndarray            # uint8 HxW, WP7 numbering: 0 bg, 1 cut, 2 bend, 3 dimension line/arrow, 4 text, 5 other
+    confidence: np.ndarray | None # float HxW, ML only (None for the classical separator)
+    text_boxes: list[TextBox]     # one oriented box per word: polygon (TL,TR,BR,BL), angle_deg, char_count_estimate, height
+    # to_dict()/from_dict() round-trip; part_ink() = cut|bend mask fed to geometry detection
 
 # primitives.py
 class Primitive:                  # one fitted stroke

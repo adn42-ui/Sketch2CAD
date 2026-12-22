@@ -81,7 +81,13 @@ def test_hole_with_diameter_callout():
     cv2.line(lead, (425, 330), (500, 270), 1, 3)
     img |= lead
     txt = _text(img, "D8", (505, 285))
+    cv2.circle(img, (650, 450), 22, 1, 4)  # a second hole with its own callout
+    cv2.line(img, (668, 438), (730, 400), 1, 3)
+    txt2 = _text(img, "2X D6", (735, 415))
     cl = _run(img)
+    txt3 = _text(img, "T=2", (230, 520))
+    cl = _run(img)
+    assert _frac(cl.labels, txt2, TEXT) > 0.7
     assert _frac(cl.labels, hole > 0, CUT) > 0.95  # the hole stays part ink
     assert _frac(cl.labels, part, CUT) > 0.95
     assert _frac(cl.labels, txt, TEXT) > 0.7
@@ -95,6 +101,7 @@ def test_dashed_bend_with_note_stays_part():
         cv2.line(dash, (x, 350), (x + 26, 350), 1, 4)
     img |= dash
     _text(img, "UP 90", (440, 395))
+    _text(img, "T=2", (230, 520))
     cl = _run(img)
     d = dash > 0
     assert _frac(cl.labels, d, TEXT) < 0.1 and _frac(cl.labels, d, DIMENSION) < 0.1  # not text, not dimension

@@ -157,11 +157,54 @@ def summarise(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+CLASS_COLOURS = np.array([[255, 255, 255], [200, 0, 0], [0, 160, 0], [0, 100, 220], [200, 0, 200], [128, 128, 128]], np.uint8)
+
+
+def contact_sheet(seed: int, count: int, path: str) -> None:
+    """Rows of: page photo | ground-truth classes | predicted classes (+ word boxes). Colours: cut red,
+    bend green, dimension blue, text magenta, other grey (BGR-order arrays below are converted for cv2)."""
+    rows = []
+    i = 0
+    while len(rows) < count and i < 4 * count + 10:
+        s = make_sample(seed, i)
+        i += 1
+        if s is None:
+            continue
+        _, pre, gt, _, _ = s
+        binary = (pre.mask > 0).astype(np.uint8)
+        if not binary.any():
+            continue
+        w = estimate_stroke_width(binary)
+        ys, xs = np.nonzero(binary)
+        cl = separate_annotations(binary, w, float(math.hypot(np.ptp(xs), np.ptp(ys))))
+        gtf = fill_halo(gt, binary, w)
+
+        def paint(lab):
+            v = CLASS_COLOURS[lab][..., ::-1].copy()
+            v[binary == 0] = 255
+            return v
+
+        pv = paint(cl.labels)
+        for tb in cl.text_boxes:
+            cv2.polylines(pv, [np.round(np.array(tb.polygon)).astype(np.int32)], True, (0, 0, 0), 2)
+        page = cv2.cvtColor(pre.page, cv2.COLOR_GRAY2BGR) if pre.page.ndim == 2 else pre.page.copy()
+        trio = np.hstack([page, paint(gtf), pv])
+        rows.append(cv2.resize(trio, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA))
+    hmax = max(r.shape[0] for r in rows)
+    wmax = max(r.shape[1] for r in rows)
+    rows = [cv2.copyMakeBorder(r, 0, hmax - r.shape[0], 0, wmax - r.shape[1], cv2.BORDER_CONSTANT, value=(255, 255, 255)) for r in rows]
+    cv2.imwrite(path, np.vstack(rows))
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Benchmark the classical annotation separation.")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--sheet", help="write a contact sheet (6 rows: photo | GT | predicted) to this png instead")
     args = ap.parse_args(argv)
+    if args.sheet:
+        contact_sheet(args.seed, 6, args.sheet)
+        return
     print(summarise([score_sample(args.seed, i) for i in range(args.n)]))
 
 

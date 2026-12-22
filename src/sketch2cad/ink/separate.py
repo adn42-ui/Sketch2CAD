@@ -585,6 +585,9 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     text1 &= binary
     text1d = cv2.dilate(text1, np.ones((3, 3), np.uint8))
 
+    if not words:
+        return _identity(binary)  # no free-standing text anywhere: nothing to separate
+
     # ---- 2. straight lines (glyphs already found are left out) and the pieces between them
     Lmin = 1.5 * H
     segs = find_segments(binary & (1 - text1d), w, size, Lmin)
