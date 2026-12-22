@@ -107,3 +107,31 @@ Rules:
   - Digit-only accuracy (choice restricted to 0–9): 69.4%, measured on the first 3,000 digits.
   - Main errors: digits rejected as "not a character", and 0 read as O.
 - **Note on test-set use:** this was a diagnostic run. The aggregate accuracy and per-digit accuracy (not individual images) were passed on to the retraining work (WP9b). EMNIST test is therefore no longer perfectly untouched. WP9b selects models on a held-out slice of EMNIST *train* only, and reports on EMNIST test once at the end. The real-sketch final test (rule 3) is the clean measure of real-world performance.
+
+## E10. Failure analysis of varied-shape reconstruction (development data)
+- **Commit:** merge of failure analysis on top of acdfaaf (pipeline code unchanged since 9e44105)
+- **Dataset:** synthetic varied, seeds 8100 and 8200, n=100 each (development/validation data, not a test set)
+- **Conditions:** width + height given; `bench_reconstruct` metric. Each failing drawing is attributed to the first stage that differs from ground truth, by swapping in true detections. Full report: `docs/failure_analysis_varied.md`.
+- **Results (synthetic):**
+  - Fully correct: 19/200 (9.5%). Cross-checked against `bench_reconstruct`: 9/100 and 10/100.
+  - Primary causes of the 181 failures:
+
+| First-failing cause | Failures | Share |
+|---|---|---|
+| Detection | 127 | 70% |
+| Corner features too small to draw, which the strict metric still counts | 51 | 28% |
+| Preprocessing | 3 | 2% |
+| Graph or reconstruction | 0 | 0% |
+
+  - Compound errors: 79 of the 127 detection failures need two or more fixes.
+  - Fully-correct rate when stages are fed ground truth (oracle ladder):
+
+| Rung | Fully correct |
+|---|---|
+| Real pipeline | 9.5% |
+| True outline | 32% |
+| True outline + holes + slots | 61% |
+| All true detections | 74% |
+
+  - By family: tabs 0%, notches 2.7%, rectangles within the varied set 19.6%.
+  - By pen width: 28.6% under 0.9 mm, falling to 2.6% above 1.8 mm.

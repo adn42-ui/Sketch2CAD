@@ -11,6 +11,14 @@ Analysis only: no pipeline code was changed.
 > *development / validation* data. No test seed block was run or created; the
 > frozen final test set (seeds 900000 and above) was not touched.
 
+> **Reviewer's note (Opus, 22 Dec 2026).** Item 1 below calls 51 failures "not the pipeline's
+> fault". That is true for this metric, but not for the user: if a real drawing has a 2 mm
+> chamfer or radius, the DXF we produce really is missing it. The feature is dropped because a
+> thick pen makes it unmeasurable, not because it doesn't matter. Two honest ways forward:
+> (a) read the size from a written callout ("R2", "2x45°"), planned in WP10/WP11, or
+> (b) leave the metric strict and report a second, clearly labelled number that ignores
+> sub-drawable corners. Do not relax the headline metric to raise the score.
+
 ## 1. The short answer
 
 Of 200 drawings, 19 (9.5%) are fully correct. Of the 181 that are not:
