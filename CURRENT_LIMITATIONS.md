@@ -13,7 +13,7 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 | Fully correct complex-shape reconstruction | 9% on synthetic drawings |
 | Valid complex-shape geometry | 97% on synthetic drawings |
 
-How these numbers were measured:
+How these numbers were measured (the full history, with commits and conditions, is in [docs/EVALUATION_LOG.md](docs/EVALUATION_LOG.md)):
 
 - **Handwriting recognition** is single characters, cut from simulated photos using their known positions. The synthetic test drawings were never used in training.
 - **EMNIST** is the official NIST digits test set: 10,000 isolated digits written on forms by members of the public. These are real handwriting, but not engineering sketches and not the user's own handwriting. A retrained model that also learns from EMNIST's training digits is in progress, and this table will be updated when it is validated.
