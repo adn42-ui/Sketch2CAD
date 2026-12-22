@@ -634,6 +634,7 @@ def _paint(mask: np.ndarray, c: Comp) -> None:
     mask[p[:, 1], p[:, 0]] = 1
 
 
+FIRST_CLOSE = 1.0  # closing kernel (stroke widths) of the first word look: bridges pen dropouts inside glyphs
 OWN_LO, OWN_HI, OWN_P = 0.08, 0.92, 1.5  # a word is beside a line when it is within OWN_P glyph heights across and between these fractions along
 BRIDGE_W, MIN_COVER = 1.2, 0.8  # line finding: bridge pen dropouts up to BRIDGE_W stroke widths; a line needs MIN_COVER ink along it
 MERGE_MIN_LEN, MERGE_GAP = 1.5, 8.0  # collinear long segments with a gap of up to MERGE_GAP glyph heights are one line
@@ -648,7 +649,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     if not binary.any():
         return _identity(binary)
     shape = binary.shape
-    k = max(3, int(round(w)) | 1)
+    k = max(3, int(round(FIRST_CLOSE * w)) | 1)
     closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
 
     # ---- 1. first look: words among whole components, to learn the glyph height
