@@ -1,0 +1,14 @@
+# python -m sketch2cad.bench_detect --shapes varied --n 100 --seed 7100   (WP6 final code)
+samples: 100   preprocessed: 100
+feature       gt  pred  precision   recall     F1  mean err mm
+hole         313   308      0.945    0.930  0.937        0.112
+slot          97    95      0.958    0.938  0.948        0.164
+bend_line    101   103      0.913    0.931  0.922        0.280
+cut_line    1414  1202      0.877    0.745  0.806        0.183
+all features by ink:
+  marker   precision 0.884  recall 0.683
+  pen      precision 0.890  recall 0.806
+  pencil   precision 0.909  recall 0.836
+arc          153   106      0.557    0.386  0.456        0.784
+arcs: 180 ground-truth arcs with radius < 2 x stroke width excluded (don't care); 1 predicted arcs on them ignored
+mean detect() time per drawing: 1785 ms
