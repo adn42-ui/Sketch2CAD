@@ -42,7 +42,7 @@ mIoU is over part (cut+bend ground truth vs predicted CUT), dimension, text.
 | bench_ink metric: text P/R/F1 | 0.820 / 0.572 / 0.674 | 0.932 / 0.872 / 0.901 |
 | Mean time per drawing (shared machine, 1-2 threads, separation only) | 511 ms | 665 ms |
 
-Unannotated check: see the section at the end (filled in from the benchmark run).
+Unannotated check: **fails** (see the last section): the U-Net re-labels part ink on most unannotated drawings.
 
 ## Status against targets
 - WP13 target (mIoU >= 0.85 on synthetic): **NOT met** (0.757 on seed 7400).
@@ -57,7 +57,16 @@ Unannotated check: see the section at the end (filled in from the benchmark run)
 - Inference is on CPU only and is not faster than the classical code on this loaded machine.
 
 ## Recommended integration
-Opt-in mode in `detect` (or a hybrid: U-Net labels for text and dimension pixels, classical word boxes and straight-line geometry for boxes), after the unannotated-safety result below is checked. Keep it off by default until it is trained on more data.
+Do not use it unconditionally: on unannotated drawings it relabels 8 % of the ink (below). Use it at most as an opt-in, or as a hybrid gated by annotation evidence (text found), with the classical code for word boxes. Retrain with far more unannotated and annotated drawings before relying on it.
 
 ## Unannotated drawings (SYNTHETIC)
-(pending)
+`bench_unet` runs both methods on drawings without annotations (as `bench_detect` makes them) and counts ink pixels not labelled CUT (every one is a mislabelled part pixel).
+
+| Block | Classical: drawings changed (px) | U-Net: drawings changed (px) |
+|---|---|---|
+| seed 7000 classic, n=100 | 0 (0) | 96 (556,554) |
+| seed 7100 varied, n=100 | 2 (12,342) | 85 (356,153) |
+| seed 7300 varied, n=100 | 5 (30,404) | 86 (329,936) |
+| Total, 300 | 7 (42,746 px, 0.29 % of ink) | **267 (1,242,643 px, 8.35 % of ink)** |
+
+The classical count here (7 of 300) differs from the 3 of 300 in `EVALUATION_LOG.md` E15 because that check used a different drawing set (classic 7000 row 199, varied 7100 rows 53 and 79); this benchmark uses seeds 7000, 7100 and 7300 with `bench_detect`'s generation. The U-Net is far less safe on plain drawings: **unannotated safety is NOT met**. Likely causes: only 28 unannotated training drawings (about 13 % of 209) and long cut lines that look like dimension lines locally. Fixes to try: many more unannotated drawings, a higher part-class weight, and a hybrid in which the U-Net only acts on drawings where the classical code (or a drawing-level gate, e.g. a minimum amount of confident text) finds annotation evidence.

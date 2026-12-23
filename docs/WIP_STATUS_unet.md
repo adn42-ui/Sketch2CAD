@@ -49,3 +49,7 @@ Classical: mIoU 0.529; text 0.820/0.572; dimension 0.703/0.371/0.485. WP13 (0.85
 Still running at 13:16 EST (killed by shutdown if unfinished): the unannotated check (`bench_unet --unannotated 100`, seeds 7000/7100/7300).
 Remaining: unannotated numbers into docs/unet.md, full `pytest -q`, final commit (no WIP prefix), then report.
 Re-run just the annotated part: `python -m sketch2cad.bench_unet --n 100 --unannotated 0`.
+
+## Final (13:28 EST)
+Unannotated check finished: U-Net changes 267 of 300 unannotated drawings (8.35 % of ink) vs classical 7 of 300 (0.29 %): safety NOT met. Details in docs/unet.md.
+Full `pytest -q`: 538 passed. Work is complete; this note can be deleted after review.
