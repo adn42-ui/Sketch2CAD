@@ -51,6 +51,7 @@ from .primitives import (  # noqa: F401  (re-exported for compatibility)
     near_segments,
     ransac_segments,
     recover_short_segments,
+    recover_corner_fillets,
     refit_corner_arcs,
     skeleton_points,
     snap_lines_to_arcs,
@@ -137,6 +138,9 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = False) -> Detection
         # Corner fillets: radius from the circle tangent to both neighbouring lines
         # (robust for thick strokes); fillets too small to draw become sharp corners.
         out.cut_lines, out.arcs = refit_corner_arcs(out.cut_lines, out.arcs, binary, w, size)
+    # Small fillets (and chamfers) that the free arc search cannot see leave a gap between two lines.
+    out.cut_lines, out.arcs = recover_corner_fillets(out.cut_lines, out.arcs, binary, w, size)
+    if out.arcs:
         out.cut_lines, out.arcs = snap_lines_to_arcs(out.cut_lines, out.arcs, w)
     # Bend lines run edge to edge: stretch each to the outline it crosses.
     out.bend_lines = [extend_to_cut_lines(b, out.cut_lines, 0.6 * size) for b in out.bend_lines]
