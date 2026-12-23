@@ -9,7 +9,7 @@ Done (code, docs and tests written):
 - Mismatch criterion measured on synthetic photos: right card 0.84-1.0 on ink, gap 0.0 mm; wrong card 0.44-0.64, gap 6-7 mm.
   Rule: on-ink >= 0.6 AND median gap <= max(3 mm, 3% of the longer side) (`_brief_fit_ok`).
 
-Half-done: the last full `pytest -q` was at ~92% with no failures when this note was written (run takes ~30 min on the
+Update 12:56: all 9 new tests pass; older real_data tests passed earlier. Full-suite log was clobbered by another agent (shared full.log), so full pytest is NOT confirmed for this branch. Earlier note: the last full `pytest -q` was at ~92% with no failures when this note was written (run takes ~30 min on the
 loaded machine). The one earlier failure (test_add_brief_mismatch_when_drawn_differently) was fixed by the gap rule above
 and has not been re-run alone. Thresholds are untested on real hand drawings.
 
