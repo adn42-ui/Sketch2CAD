@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import dataclasses
 import math
 import pickle
 import time
@@ -55,6 +56,11 @@ from .solve import SolveOptions, align_by_bbox
 from .synthetic import generate_pattern
 
 CORRUPTIONS = ("noise", "x10", "swap", "drop", "cand_wrong")
+# What WP10 actually does wrong (inputs are marked source="wp10" with the misread text); added AFTER the original
+# kinds so that the random draws of the original kinds are unchanged. "wp10_clean" is NOT a corruption: every
+# dimension is correct but arrives as a WP10 reading (source wp10, text set); it measures what the guard costs.
+WP10_CORRUPTIONS = ("decimal_lost", "digit_dropped", "wp10_clean")
+ALL_CORRUPTIONS = CORRUPTIONS + WP10_CORRUPTIONS
 LENGTH_KINDS = ("length", "diameter", "radius")
 
 
@@ -129,6 +135,54 @@ def corrupt(dims: list[DimensionInput], kind: str, rng: np.random.Generator):
         d.alternatives = [d.value]
         d.value = d.value * 10.0 if d.value < 20 else d.value / 10.0
         d.confidence = 0.4
+        return dims, [d.id]
+    raise ValueError(kind)
+
+
+def _fmt(v: float) -> str:
+    return f"{v:g}"
+
+
+def _as_wp10(d: DimensionInput, text: str | None = None, value: float | None = None) -> None:
+    d.source = "wp10"
+    d.confidence = 0.9
+    d.text = text if text is not None else _fmt(d.value)
+    if value is not None:
+        d.value = value
+
+
+def corrupt_wp10(dims: list[DimensionInput], kind: str, rng: np.random.Generator):
+    """The WP10-style misreads. Returns ``(dims', ids)`` like :func:`corrupt` ("all" for ``wp10_clean``)."""
+    dims = copy.deepcopy(dims)
+    if kind == "wp10_clean":  # nothing is wrong, only the provenance changes
+        for d in dims:
+            if d.kind in LENGTH_KINDS:
+                _as_wp10(d)
+        return dims, "all"
+    lengths = [d for d in dims if d.kind in LENGTH_KINDS]
+    if kind == "decimal_lost":  # 146.5 -> 146 (point and digit lost) or 1465 (point lost); 12.5 -> 12 / 125
+        el = [d for d in lengths if abs(d.value - round(d.value)) > 1e-9 and d.value >= 1.0]
+        if not el:
+            return dims, None
+        d = el[int(rng.integers(len(el)))]
+        if rng.random() < 0.5:
+            _as_wp10(d, str(int(d.value)), float(int(d.value)))
+        else:
+            t = _fmt(d.value).replace(".", "")
+            _as_wp10(d, t, float(t))
+        return dims, [d.id]
+    if kind == "digit_dropped":  # 149 -> 14 or 19; one digit of the integer part is lost
+        el = [d for d in lengths if d.value >= 10 and len(str(int(d.value))) >= 2]
+        if not el:
+            return dims, None
+        d = el[int(rng.integers(len(el)))]
+        t = _fmt(d.value)
+        digits = [i for i, ch in enumerate(t) if ch.isdigit() and (t.find(".") < 0 or i < t.find("."))]
+        i = digits[int(rng.integers(len(digits)))]
+        t2 = t[:i] + t[i + 1:]
+        if not t2 or t2.startswith(".") or float(t2) <= 0:
+            return dims, None
+        _as_wp10(d, t2, float(t2))
         return dims, [d.id]
     raise ValueError(kind)
 
@@ -208,10 +262,14 @@ def run_drawing(sample, rng_seed, solve_opts: SolveOptions | None = None, corrup
         return row
     align = align_by_bbox(gt, rec_a0.pattern)
     truth = from_ground_truth(gt)
+    base_so = solve_opts or SolveOptions()
 
     def solved(dims, with_width=False):
+        # stroke in DRAWN mm (the solver scales it by the fitted k): px per mm of the scale the solver starts from
+        ppm = rec_a.px_per_mm if with_width else rec_a0.px_per_mm
+        so = dataclasses.replace(base_so, stroke_mm=float(stroke) / ppm)
         o = ReconstructOptions(width_mm=width if with_width else None, solve=True, dimensions=dims,
-                               solve_options=solve_opts, alignment=None if with_width else align, **base_opts)
+                               solve_options=so, alignment=None if with_width else align, **base_opts)
         if with_width:  # the model frame is true mm already: align pattern_mm by bounding boxes of a width-given drawing
             o.alignment = align_by_bbox(gt, rec_a.pattern) if rec_a.pattern else None
         return reconstruct(det, shape, o)
@@ -238,8 +296,8 @@ def run_drawing(sample, rng_seed, solve_opts: SolveOptions | None = None, corrup
     if corruptions and row["b"].get("ok"):
         rng = np.random.default_rng(rng_seed)
         row["c"] = {}
-        for kind in CORRUPTIONS:
-            dims, ids = corrupt(truth, kind, rng)
+        for kind in ALL_CORRUPTIONS:
+            dims, ids = (corrupt_wp10 if kind in WP10_CORRUPTIONS else corrupt)(truth, kind, rng)
             if ids is None:
                 continue
             rec_c = solved(dims)
@@ -261,7 +319,7 @@ def run_drawing(sample, rng_seed, solve_opts: SolveOptions | None = None, corrup
             else:
                 statuses = [rep.status(i) for i in ids]
                 status = statuses[0] if len(statuses) == 1 else "multiple"
-                feat_flagged = (any if kind == "noise" else all)(rep.flagged(i) for i in ids)
+                feat_flagged = (any if kind in ("noise", "wp10_clean") else all)(rep.flagged(i) for i in ids)
             out.update(target=ids, status=status, flagged=feat_flagged,
                        displaced=displacement(rec_c.pattern, ref_pat), classification=rep.classification(),
                        warnings=len(rep.warnings))
@@ -331,9 +389,9 @@ def summarise(rows: list[dict], label: str = "") -> str:
     if cr:
         out.append("")
         out.append("corrupted ground-truth dimensions (each run has ONE corruption; clean (b) is the reference)")
-        out.append(f"{'corruption':<11}{'n':>4} {'fully correct':>14} {'clean b':>9} {'reported':>9} {'silent':>7} "
-                   f"{'distorted>1mm':>14} {'silent+distorted':>17}")
-        for kind in CORRUPTIONS:
+        out.append(f"{"corruption":<14}{"n":>4} {'fully correct':>14} {'clean b':>9} {'reported':>9} {'silent':>7} "
+                   f"{'distorted>1mm':>14} {'silent+distorted':>17} {'dist>0.4mm':>11} {'silent+d>0.4':>13}")
+        for kind in ALL_CORRUPTIONS:
             items = [(r["c"][kind], r["b"]) for r in rows if "c" in r and kind in r["c"] and r["c"][kind].get("ok")]
             if not items:
                 continue
@@ -344,11 +402,14 @@ def summarise(rows: list[dict], label: str = "") -> str:
             dist = sum(c["displaced"] > 1.0 for c, _ in items)
             sil = sum((not c["flagged"]) for c, _ in items)
             sil_d = sum((not c["flagged"]) and c["displaced"] > 1.0 for c, _ in items)
+            d4 = sum(c["displaced"] > 0.4 for c, _ in items)
+            sd4 = sum((not c["flagged"]) and c["displaced"] > 0.4 for c, _ in items)
             extra = ""
             if kind == "cand_wrong":
                 extra = f"   candidate applied as constraint: {sum(c.get('candidate_applied', False) for c, _ in items)}"
-            out.append(f"{kind:<11}{n:>4} {100 * fcc:>13.0f}% {100 * fcb:>8.0f}% {100 * reported / n:>8.0f}% "
-                       f"{100 * sil / n:>6.0f}% {100 * dist / n:>13.0f}% {100 * sil_d / n:>16.0f}%{extra}")
+            out.append(f"{kind:<14}{n:>4} {100 * fcc:>13.0f}% {100 * fcb:>8.0f}% {100 * reported / n:>8.0f}% "
+                       f"{100 * sil / n:>6.0f}% {100 * dist / n:>13.0f}% {100 * sil_d / n:>16.0f}% "
+                       f"{100 * d4 / n:>10.0f}% {100 * sd4 / n:>12.0f}%{extra}")
         out.append("reported = the report flags the corrupted input (rejected / conflict / unmatched / candidate use) or, for "
                    "'drop', lists unconstrained parameters; silent = nothing about it in the report;")
         out.append("distorted = some outline vertex, hole, diameter or bend moved > 1 mm relative to the solve that correctly discards the corrupted input(s) (for 'noise': the clean solve). 'noise' "
@@ -370,9 +431,12 @@ def main(argv=None) -> None:
     ap.add_argument("--final-test", action="store_true")
     ap.add_argument("--equal-length", action="store_true", help="infer soft equal-length relations (off by default)")
     ap.add_argument("--no-tidy", action="store_true")
+    ap.add_argument("--no-guard", action="store_true", help="switch the unreliable-reading guard and its report notice off (the pre-guard baseline)")
+    ap.add_argument("--no-half-step", action="store_true", help="guard without the lost-.5 rule")
     args = ap.parse_args(argv)
     check_seed(args.seed, args.final_test)
-    so = SolveOptions(equal_length=args.equal_length, tidy_grid_mm=None if args.no_tidy else 0.5)
+    so = SolveOptions(equal_length=args.equal_length, tidy_grid_mm=None if args.no_tidy else 0.5,
+                      reading_guard=not args.no_guard, half_step_guard=not args.no_half_step)
     rows = []
     for i in range(args.start, args.start + args.n):
         s = make_front(args.seed, i, args.front, args.cache)

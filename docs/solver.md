@@ -149,3 +149,74 @@ Fully correct, solver off vs on (GT dimensions):
 
 - Fully correct >= 70 % on annotated synthetic drawings with GT dimensions: met on 1 of 2 dev seeds with the GT-driven front end only. Not met with photo detection (1-3 % with `separate`, 14-20 % with perfect separation).
 - Not run: (d) WP10 reader output (`from_read_annotations`), so no end-to-end number exists.
+
+## Unreliable readings: lost decimal point, dropped or extra digit (reading guard)
+
+**Every number below is SYNTHETIC** (tuning seeds 1000-1099, reported on development seeds 7400 and 8000, see `solve_baseline.txt`). No real sketch has been through this.
+
+Problem (E19): WP10 read "146.5" as "146" with status hard. The 0.5 mm difference is far inside the acceptance tolerance
+(`max(15 %, 2 mm)`), so it was applied and broke a drawing that was right. WP10 also drops digits ("149" -> "14") and
+decimal points ("293.5" -> "2935"); the tolerance and the x10 check catch the large cases, not the small ones.
+
+### What the solver does now
+
+The guard looks only at inputs with `source == "wp10"` (ground-truth and user inputs behave as before; the guard is off with
+`SolveOptions(reading_guard=False)`). For a hard length, diameter or radius it takes the reading's text
+(`DimensionInput.text`; the token that equals the value, else the value itself), builds the **variants** the text could have been
+before a typical misread (`_variants`), and compares reading and variants with what the drawing shows (`m`, the drawn
+measure at the fitted scale):
+
+- variants: the lost half step (`v + 0.5`: "146" -> 146.5); the decimal point inserted at every position ("1465" -> 146.5, 14.65,
+  1.465); one digit 0-9 inserted at every position ("14" -> 149, 114, 140, ...); each digit deleted ("146" -> 14, 16, 46);
+  and WP10's own `alternatives`.
+- measurement uncertainty: `sigma = stroke_mm * sqrt(2) / 2` (each of the two edges that bound a distance is placed to within half a pen
+  width; `stroke_mm` is the pen width in drawn mm and is scaled by the fitted scale `k`). With an unknown stroke the 0.5 mm grid
+  step is used. This is derived from the drawing, not tuned. `u = 2 sigma` is the "fits the drawing" distance.
+- **A reading is suspect** (status `suspect`, not applied, drawn geometry kept, listed in the report) when
+  (a) a variant fits the drawing (`|w - m| <= u`) and fits better than the reading by more than one sigma
+  (no margin for a variant that WP10 itself lists in `alternatives`), or
+  (b) the text is an integer and the drawing puts it nearer `v + 0.5` than `v` (`m - v > 0.25`, `|v + 0.5 - m| <= u`): a lost ".5"
+  cannot be excluded, and the drawing alone cannot decide below one sigma. This rule is `half_step_guard` and costs correct integers (below).
+- Suspect readings are removed before the final fit, so they take no part in the constraints or in the scale (the fit is repeated).
+- **Suggestions.** `DimReport.suggestion` holds a variant only if exactly one variant fits the drawing within `u`; it is
+  written in `detail` as "suggestion only" and is **never applied**. Ambiguous cases (146 and 146.5 both fit) give none. A reading
+  that already disagrees with the drawing (`rejected_disagrees`) gets the same suggestion ("19" drawn 149 -> 149).
+- The decision not to apply (rather than apply a corrected value) is deliberate: the drawing cannot confirm a variant to better than
+  about one sigma, and a hard constraint from a guess is the failure we are removing. The unapplied dimension leaves the drawn
+  geometry, which the 0.5 mm grid tidy rounds.
+
+### Reporting what is applied
+
+An applied dimension that moves the geometry by more than one sigma of the drawing's own measurement (previously a fixed 1 mm) is
+listed ("moves the drawn geometry by x mm"; `DimReport.notice`; `SolveReport.flagged()`), for every source. This changes the report only,
+not the geometry. It needs `SolveOptions.stroke_mm`; without it the 1 mm rule applies.
+
+### Not possible
+
+- A decimal lost below the drawing's noise is **not detectable from the drawing**: 146 vs 146.5 differ by less than one sigma
+  (about 0.6 mm at a 0.9 mm pen). Rule (b) is a prior-based choice, not evidence, and costs some correct integer readings (below).
+- `stroke_mm` is not yet passed by `reconstruct()` (not part of this change): callers (the benchmark does) set `SolveOptions.stroke_mm`.
+  Proposed: `reconstruct` sets `stroke_mm = det.stroke_width / px_per_mm_of_the_drawn_scale` when it builds the solver call.
+
+Benchmark: `bench_solve.py` adds corruption kinds `decimal_lost` (146.5 -> 146 or 1465; 12.5 -> 12 or 125), `digit_dropped` (149 -> 14, 19 or 49)
+and `wp10_clean` (nothing wrong, inputs only relabelled as WP10 readings, to measure what the guard costs). The original kinds
+and scoring are unchanged; two new columns (`dist>0.4mm`, `silent+d>0.4`) were added. `--no-guard` gives the pre-guard behaviour.
+
+### Results (SYNTHETIC; development seeds 7400 / 8000, n = 100, ground-truth detections `gt` and perfect-separation `clean` fronts)
+
+Baseline (`--no-guard`) -> guard. Fully correct / reported / silent / silent and moved > 1 mm. Full tables in `solve_baseline.txt`.
+
+| kind | gt 7400 | gt 8000 | clean 7400 | clean 8000 |
+|---|---|---|---|---|
+| decimal_lost | 51 -> 58 / 66 -> 83 / 34 -> 17 / 12 -> 9 | 56 -> 61 / 57 -> 85 / 43 -> 15 / 4 -> 3 | 11 -> 11 / 77 -> 91 / 23 -> 9 / 8 -> 7 | 12 -> 12 / 60 -> 82 / 40 -> 18 / 7 -> 4 |
+| digit_dropped | 42 -> 42 / 100 / 0 / 0 | 46 -> 46 / 100 / 0 / 0 | 9 -> 9 / 100 / 0 / 0 | 7 -> 7 / 100 / 0 / 0 |
+| noise (GT source, N(0, 0.3 mm)) | 27 -> 27 / 40 -> 47 / 60 -> 53 / 6 -> 4 | 34 -> 34 / 42 -> 56 / 58 -> 44 / 3 -> 2 | 5 -> 5 / 69 -> 73 / 31 -> 27 / 2 -> 1 | 13 -> 13 / 65 -> 71 / 35 -> 29 / 1 -> 0 |
+| wp10_clean (cost) | 64 -> 63 | 77 -> 76 | 14 -> 14 | 20 -> 19 |
+
+The other original kinds (x10, swap, drop, cand_wrong) have identical fully-correct values; swap is now 100 % reported on `gt` (95 / 90 % before). Uncorrupted
+ground-truth inputs (clean (b)): 64 / 77 / 14.0 / 20.0 % fully correct, unchanged. Remaining weaknesses: a lost ".5" that the drawing cannot distinguish stays
+silent in 9-17 % (moved > 1 mm in 3-9 %); `noise` stays largely silent because 0.3 mm misreads are below one sigma by design; the half-step rule costs
+about one point of fully correct on correct WP10 integers (`wp10_clean`) and 6 % of drawings move by more than 0.4 mm (drawn value kept instead of the integer).
+
+Solver off: `reconstruct()` with default options is untouched (the guard lives in `solve.py`, imported only when `solve=True`); `bench_reconstruct` classic seed 7000 n=100
+(fully correct 45.9 %) is byte-identical between this branch and main at 9775d04.

@@ -38,6 +38,7 @@ Method
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -96,6 +97,10 @@ class SolveOptions:
     page_long_mm_range: tuple[float, float] = (50.0, 800.0)  # plausible page long side (scale sanity)
     match_tol_mm: float = 4.0  # anchor matching tolerance (also 3 % of the part size)
     min_equal_len_mm: float = 6.0
+    stroke_mm: float | None = None  # pen width in DRAWN mm (detector stroke width / drawn px per mm); None = unknown
+    # Reading guard (docs/solver.md, "Unreliable readings"): applies to inputs whose ``source`` is "wp10" only.
+    reading_guard: bool = True
+    half_step_guard: bool = True  # an integer reading the drawing places nearer v+0.5 is a possible lost ".5"
 
 
 @dataclass
@@ -146,8 +151,8 @@ class DimReport:
     kind: str
     value: float
     reliability: str
-    status: str  # applied | applied_note | rejected_disagrees | rejected_conflict | unmatched | unsupported |
-    #              checked | candidate_unused
+    status: str  # applied | applied_note | rejected_disagrees | rejected_conflict | suspect | unmatched |
+    #              unsupported | checked | candidate_unused
     detail: str = ""
     implied: float | None = None  # redundant: what the other constraints imply
     redundant: bool = False
@@ -155,6 +160,7 @@ class DimReport:
     candidate_use: str = ""  # check / rank outcome for candidates
     moved_mm: float | None = None  # applied: how far the written value is from the drawn one (mm, after scale)
     notice: str = ""  # something the user should know about an applied dimension
+    suggestion: float | None = None  # suspect / disagreeing wp10 reading: the one variant that fits (never applied)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -797,6 +803,127 @@ def _scale_stage(terms: list[_Term], opt: SolveOptions, fixed: bool, page_long_m
 
 
 # --------------------------------------------------------------------------- #
+# Unreliable readings (lost decimal point, dropped or extra digit)
+# --------------------------------------------------------------------------- #
+
+_NUM = re.compile(r"\d+(?:[.,]\d+)?")
+_GUARDED_KINDS = ("length", "diameter", "radius")
+
+
+def _sigma_mm(opt: SolveOptions, k: float) -> float:
+    """One standard deviation (true mm) of the drawing's own measurement of a distance.
+
+    Each of the two edges that bound a measured distance is located to within half a pen width (sigma =
+    stroke / 2 per edge, uniform across the ink), so a distance has sigma = stroke * sqrt(2) / 2. ``stroke_mm`` is in
+    drawn mm, hence the factor ``k`` (drawn -> true). With an unknown stroke the grid step of the reconstruction is
+    the only resolution we know (``tidy_grid_mm``, 0.5 mm)."""
+    if opt.stroke_mm and opt.stroke_mm > 0:
+        return float(opt.stroke_mm) * max(k, 1e-9) * math.sqrt(0.5)
+    return float(opt.tidy_grid_mm or 0.5)
+
+
+def _reading_text(d: DimensionInput) -> str:
+    """The written number as read: the token of ``d.text`` equal to the value, else the value itself."""
+    for tok in _NUM.findall(d.text or ""):
+        tok = tok.replace(",", ".")
+        try:
+            if abs(float(tok) - d.value) < 1e-9:
+                return tok
+        except ValueError:
+            pass
+    return f"{d.value:g}"
+
+
+def _variants(text: str, value: float, alternatives) -> dict[float, tuple[str, bool]]:
+    """Values the text could have been before a typical reading error: ``{value: (what, from WP10's own alternatives)}``.
+
+    * lost decimal point with its digit ("146.5" read "146"): value + 0.5 (the half step is what sheet-metal drawings use);
+    * lost point only ("146.5" read "1465"): the point inserted at every position;
+    * dropped digit ("149" read "14"): one digit (0-9) inserted at every position;
+    * extra digit: each digit deleted.
+    """
+    out: dict[float, tuple[str, bool]] = {}
+
+    def add(w: float, what: str, alt: bool = False) -> None:
+        if w > 0 and abs(w - value) > 1e-9:
+            out.setdefault(round(float(w), 4), (what, alt))
+
+    def parse(t: str):
+        if not t or t.startswith(".") or t.endswith(".") or t.count(".") > 1:
+            return None
+        if len(t) > 1 and t[0] == "0" and t[1] != ".":
+            return None
+        try:
+            return float(t)
+        except ValueError:
+            return None
+
+    digits = text.replace(".", "")
+    if "." not in text:
+        add(value + 0.5, "lost decimal (.5)")
+        if digits.isdigit():
+            for j in range(1, len(digits)):
+                add(int(digits) / 10 ** j, "lost decimal point")
+    for i, ch in enumerate(text):
+        if ch.isdigit():
+            w = parse(text[:i] + text[i + 1:])
+            if w is not None:
+                add(w, "extra digit")
+    for i in range(len(text) + 1):
+        for dg in "0123456789":
+            w = parse(text[:i] + dg + text[i:])
+            if w is not None:
+                add(w, "dropped digit")
+    for a in alternatives or []:
+        add(float(a), "WP10 alternative", True)
+    return out
+
+
+def _assess_reading(t: "_Term", k: float, opt: SolveOptions) -> dict | None:
+    """Is a hard WP10 reading suspect given what the drawing shows? ``None`` = no objection.
+
+    Suspect when (a) a variant of the text fits the drawing (within 2 sigma) and fits better than the reading by more
+    than 1 sigma (zero margin for a variant WP10 itself lists as an alternative), or (b) the reading is an integer and the drawing
+    puts it nearer v + 0.5 than v (a lost ".5" cannot be excluded). A ``suggestion`` is given only when exactly one
+    variant fits the drawing within 2 sigma."""
+    d = t.dim
+    if (not opt.reading_guard or d.source != "wp10" or d.kind not in _GUARDED_KINDS or t.cons is None
+            or t.measure <= 1e-6):
+        return None
+    sigma = _sigma_mm(opt, k)
+    u = 2.0 * sigma
+    m = k * t.measure
+    v = float(d.value)
+    ev = abs(v - m)
+    text = _reading_text(d)
+    var = _variants(text, v, d.alternatives)
+    near = sorted((abs(w - m), w, what, alt) for w, (what, alt) in var.items() if abs(w - m) <= u)
+    better = [x for x in near if x[0] < ev - (0.0 if x[3] else sigma)]
+    half = (opt.half_step_guard and "." not in text and round(v + 0.5, 4) in var and (m - v) > 0.25
+            and abs(v + 0.5 - m) <= u)
+    if not better and not half:
+        return None
+    why = better[0][2] if better else "lost decimal (.5)"
+    return {"suggestion": float(near[0][1]) if len(near) == 1 else None, "why": why, "drawn": float(m),
+            "sigma": sigma, "text": text}
+
+
+def _variant_hint(t: "_Term", k: float, opt: SolveOptions) -> dict | None:
+    """For a WP10 reading that already disagrees with the drawing: the single text variant that fits it, if any."""
+    d = t.dim
+    if not opt.reading_guard or d.source != "wp10" or d.kind not in _GUARDED_KINDS or t.cons is None or t.measure <= 1e-6:
+        return None
+    sigma = _sigma_mm(opt, k)
+    m = k * t.measure
+    text = _reading_text(d)
+    near = sorted((abs(w - m), w, what) for w, (what, _a) in _variants(text, float(d.value), d.alternatives).items()
+                  if abs(w - m) <= 2.0 * sigma)
+    if len(near) != 1:
+        return None
+    return {"suggestion": float(near[0][1]), "why": near[0][2]}
+
+
+# --------------------------------------------------------------------------- #
 # Output pattern
 # --------------------------------------------------------------------------- #
 
@@ -1035,13 +1162,24 @@ def solve_pattern(pattern: FlatPattern, dims: list[DimensionInput] | None, optio
 
     pool = list(lin_all)
     all_events: list = []
-    for _round in range(3):
+    suspects: dict[str, dict] = {}
+    n_conflict_rounds = 0
+    for _round in range(8):
         k, agree, base, x_obs, active, x, events, rep0 = fit(pool)
         all_events += events
         newly = [t for _n, drop, _w in events for t in drop]
-        if not newly or scale_given:
+        sus = []
+        for t in pool:  # unreliable readings: judged at the scale of this fit, removed, then refit
+            if t.dim.id in agree and t not in newly:
+                a = _assess_reading(t, k, opt)
+                if a is not None:
+                    suspects[t.dim.id] = a
+                    sus.append(t)
+        if newly:
+            n_conflict_rounds += 1
+        if (not newly or scale_given or n_conflict_rounds >= 3) and not sus:
             break
-        pool = [t for t in pool if t not in newly]
+        pool = [t for t in pool if t not in newly and t not in sus]
     for names, drop, why in all_events:
         for t in drop:
             gone[t.dim.id] = (why, [n for n in names if n != t.dim.id])
@@ -1061,10 +1199,23 @@ def solve_pattern(pattern: FlatPattern, dims: list[DimensionInput] | None, optio
             rep.status = "rejected_conflict"
             rep.culprits = others
             rep.detail = f"{t.detail}: conflicts with {others}; {why}"
+        elif t.dim.id in suspects:
+            a = suspects[t.dim.id]
+            rep.status = "suspect"
+            rep.suggestion = a["suggestion"]
+            rep.detail = (f"{t.detail}: read {a['text']!r} ({t.dim.value:g}) but the drawing shows {a['drawn']:.1f} "
+                          f"(1 sigma {a['sigma']:.2f} mm); possible {a['why']}")
+            if a["suggestion"] is not None:
+                rep.detail += f"; {a['suggestion']:g} fits the drawing better (suggestion only)"
+            rep.detail += "; not applied, drawn geometry kept"
         elif t.dim.id not in agree:
             rep.status = "rejected_disagrees"
             rep.detail = (f"{t.detail}: written {t.dim.value:g} but the drawing shows {k * t.measure:.1f} "
                           f"(tolerance {_tol(t.dim.value, opt, t.dim.kind):.1f}); not applied, drawn geometry kept")
+            a = _assess_reading(t, k, opt) or _variant_hint(t, k, opt)
+            if a is not None and a["suggestion"] is not None:  # a decimal point / digit error explains the mismatch
+                rep.suggestion = a["suggestion"]
+                rep.detail += f"; possible {a['why']}: {a['suggestion']:g} fits the drawing (suggestion only)"
     for names, drop, why in all_events:
         for u in active:
             if u.dim.id in names:
@@ -1074,7 +1225,8 @@ def solve_pattern(pattern: FlatPattern, dims: list[DimensionInput] | None, optio
         rep.status = "applied"
         rep.detail = t.detail
         rep.moved_mm = float(abs(t.dim.value - k * t.measure))
-        if rep.moved_mm > 1.0:
+        # a value that moves the drawing by more than one sigma of the drawing's own measurement is reported
+        if rep.moved_mm > 1.0 or (opt.reading_guard and opt.stroke_mm and rep.moved_mm > _sigma_mm(opt, k)):
             rep.detail += f" (moves the drawn geometry by {rep.moved_mm:.1f} mm)"
             rep.notice = f"moves the drawn geometry by {rep.moved_mm:.1f} mm"
         if report.scale.get("source") == "dimensions" and not report.scale.get("verified") and len(active) and \
