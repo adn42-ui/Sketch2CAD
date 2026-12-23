@@ -344,3 +344,12 @@ Ground rules for every brief:
 - No new heavy dependencies without asking.
 - Windows paths: read images with `np.fromfile` + `imdecode`.
 - Every new module gets a docstring that explains the method.
+
+### WP12: pipeline entry point (implemented)
+
+`pipeline.run(photo, PipelineOptions) -> PipelineResult` keeps every intermediate and per-stage timings;
+`convert` and `demo` are built on it with unchanged flags and outputs, and `python -m sketch2cad.bench <name>`
+dispatches to the existing benchmarks. Experimental stages (WP8 separation, WP10 reading, WP11 solver) are
+opt-in flags, off by default. `PipelineResult` has the fields listed in `docs/pipeline.md` (it uses the names
+`preprocess`, `detections`, `reconstruction`, `annotations`, `dimensions`, `solve_report`, `timings_ms`
+rather than the sketch in section 3). See `docs/pipeline.md`.
