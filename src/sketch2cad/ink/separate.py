@@ -637,6 +637,11 @@ def _identity(binary: np.ndarray) -> InkClasses:
     return InkClasses(binary.astype(np.uint8) * CUT, None, [])
 
 
+def _exit(tag: str, binary: np.ndarray) -> InkClasses:
+    DEBUG["exit"] = tag
+    return _identity(binary)
+
+
 def _prepare(comps: list[Comp], H: float, w: float, size: float) -> None:
     for c in comps:
         if c.n >= 3 and (c.x1 - c.x0 + c.y1 - c.y0) <= 0.5 * size:
@@ -665,8 +670,9 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     """Label every ink pixel of ``binary`` (uint8, 1 = ink) as part, dimension graphics or text."""
     binary = (binary > 0).astype(np.uint8)
     DEBUG.clear()
+    DEBUG["exit"] = "accepted"
     if not binary.any():
-        return _identity(binary)
+        return _exit("empty", binary)
     shape = binary.shape
     k = max(3, int(round(FIRST_CLOSE * w)) | 1)
     closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
@@ -719,12 +725,12 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     DEBUG["ring_ink"] = ring_ink
     words, lone = _group_words(pieces, w, size)
     if not words:
-        return _identity(binary)
+        return _exit("no_words1", binary)
     H = _height_from_words(pieces, words, H)
     words = [g for g in words if 0.55 * H <= _glyph_h(pieces, g) <= 1.7 * H
              and not any(_outline_like(pieces[i]) for i in g) and not _circle_like(pieces, g, H)]  # one pen size per drawing; no hole outlines
     if not words:
-        return _identity(binary)
+        return _exit("no_words_after_filter", binary)
     # Fragments of a broken part edge look like glyphs, but they sit ON the line; real text sits beside it.
     def _on_line(g):
         cen = np.mean([pieces[i].center for i in g], axis=0)
@@ -752,7 +758,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
 
     words = [g for g in words if not _from_outline(g) and not any(_big_arc(pieces[i], H, w) for i in g)]
     if not words:
-        return _identity(binary)
+        return _exit("no_words_outline", binary)
     lone = [i for i in lone if i not in {j for g in words for j in g}]
     boxes = [_word_box(pieces, g, _glyph_h(pieces, g)) for g in words]
     in_word = {i for g in words for i in g}
@@ -772,7 +778,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
         # no confirmed dimension line: only clean multi-glyph words are claimed, nothing is claimed as graphics
         keep = [k for k, g in enumerate(words) if _clean_word(pieces, g, H, w)]
         if len(keep) < NOTE_MIN_WORDS:
-            return _identity(binary)
+            return _exit("no_clean_words", binary)
         words = [words[k] for k in keep]
         boxes = [boxes[k] for k in keep]
         in_word = {i for g in words for i in g}
