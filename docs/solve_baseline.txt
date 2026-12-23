@@ -199,3 +199,127 @@ feature counts right   64.9% of drawings (holes, slots, bends)
 cutout count right     72.2% of drawings
 fully correct          22.7% of drawings (topology right, outline + positions within 1 mm, diameters exact, all counts right)
 fully correct (legacy) 45.4% of drawings (old definition: counts right, height within 1 mm, positions, diameters)
+
+
+=================== reading guard (appended; SYNTHETIC; all existing sections above are unchanged)
+Command: python -m sketch2cad.bench_solve --n 100 --seed S --front F --cache DIR --corruptions [--no-guard]. Tuning only on seed 1000 (gt front); numbers below are development seeds.
+'--no-guard' = pre-guard behaviour (reproduces the table above for the original corruption kinds). New kinds: decimal_lost, digit_dropped, wp10_clean (see docs/solver.md).
+New columns: dist>0.4mm = geometry moved > 0.4 mm vs the solve that discards the corrupted input; silent+d>0.4 = not reported and moved > 0.4 mm.
+wp10_clean = every dimension correct but labelled as a WP10 reading: the cost of the guard on correct input (fully correct vs 'clean b').
+
+-------- seed/front gt 7400 -- BASELINE (--no-guard)
+fully correct (a)  solver off, width given (current pipeline):  64.0% of 100 reconstructed    64.0% of 100 drawings   topology 80%  counts 100%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  64.0% of 100 reconstructed    64.0% of 100 drawings   topology 80%  counts 100%
+fully correct (bw) solver, GT dimensions, width also given:  65.0% of 100 reconstructed    65.0% of 100 drawings   topology 80%  counts 100%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise          100            27%       64%       40%     60%            13%                6%         84%           53%
+x10            100            43%       64%      100%      0%             0%                0%          0%            0%
+swap            57            46%       63%       95%      5%            14%                0%         19%            5%
+drop           100            44%       64%      100%      0%             0%                0%          0%            0%
+cand_wrong     100            44%       64%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    77            51%       66%       66%     34%            22%               12%         42%           31%
+digit_dropped   99            42%       65%      100%      0%             7%                0%          7%            0%
+wp10_clean     100            64%       64%       35%     65%             0%                0%          0%            0%
+
+-------- seed/front gt 7400 -- GUARD ON (final)
+fully correct (a)  solver off, width given (current pipeline):  64.0% of 100 reconstructed    64.0% of 100 drawings   topology 80%  counts 100%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  64.0% of 100 reconstructed    64.0% of 100 drawings   topology 80%  counts 100%
+fully correct (bw) solver, GT dimensions, width also given:  65.0% of 100 reconstructed    65.0% of 100 drawings   topology 80%  counts 100%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise          100            27%       64%       47%     53%            13%                4%         84%           46%
+x10            100            43%       64%      100%      0%             0%                0%          0%            0%
+swap            57            46%       63%      100%      0%            14%                0%         19%            0%
+drop           100            44%       64%      100%      0%             0%                0%          0%            0%
+cand_wrong     100            44%       64%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    77            58%       66%       83%     17%            19%                9%         25%           14%
+digit_dropped   99            42%       65%      100%      0%             7%                0%          7%            0%
+wp10_clean     100            63%       64%       40%     60%             0%                0%          6%            0%
+
+-------- seed/front gt 8000 -- BASELINE (--no-guard)
+fully correct (a)  solver off, width given (current pipeline):  73.0% of 100 reconstructed    73.0% of 100 drawings   topology 87%  counts 100%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  77.0% of 100 reconstructed    77.0% of 100 drawings   topology 87%  counts 100%
+fully correct (bw) solver, GT dimensions, width also given:  77.0% of 100 reconstructed    77.0% of 100 drawings   topology 87%  counts 100%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise          100            34%       77%       42%     58%             7%                3%         85%           52%
+x10            100            51%       77%      100%      0%             0%                0%          0%            0%
+swap            48            56%       83%       90%     10%             8%                0%         19%           10%
+drop           100            50%       77%      100%      0%             0%                0%          0%            0%
+cand_wrong     100            52%       77%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    75            56%       79%       57%     43%            16%                4%         49%           37%
+digit_dropped   98            46%       77%      100%      0%             4%                0%          4%            0%
+wp10_clean     100            77%       77%       38%     62%             0%                0%          0%            0%
+
+-------- seed/front gt 8000 -- GUARD ON (final)
+fully correct (a)  solver off, width given (current pipeline):  73.0% of 100 reconstructed    73.0% of 100 drawings   topology 87%  counts 100%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  77.0% of 100 reconstructed    77.0% of 100 drawings   topology 87%  counts 100%
+fully correct (bw) solver, GT dimensions, width also given:  77.0% of 100 reconstructed    77.0% of 100 drawings   topology 87%  counts 100%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise          100            34%       77%       56%     44%             7%                2%         85%           40%
+x10            100            51%       77%      100%      0%             0%                0%          0%            0%
+swap            48            56%       83%      100%      0%             8%                0%         19%            0%
+drop           100            50%       77%      100%      0%             0%                0%          0%            0%
+cand_wrong     100            52%       77%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    75            61%       79%       85%     15%            15%                3%         24%           12%
+digit_dropped   98            46%       77%      100%      0%             4%                0%          4%            0%
+wp10_clean     100            76%       77%       45%     55%             0%                0%          6%            0%
+
+-------- seed/front clean 7400 -- BASELINE (--no-guard)
+fully correct (a)  solver off, width given (current pipeline):  14.1% of 99 reconstructed    14.0% of 100 drawings   topology 48%  counts 58%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  14.3% of 98 reconstructed    14.0% of 100 drawings   topology 49%  counts 58%
+fully correct (bw) solver, GT dimensions, width also given:  15.3% of 98 reconstructed    15.3% of 98 drawings   topology 49%  counts 58%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise           98             5%       14%       69%     31%            11%                2%         78%           27%
+x10             98             9%       14%      100%      0%             0%                0%          0%            0%
+swap            55             9%       15%       96%      4%            13%                0%         16%            4%
+drop            98             9%       14%      100%      0%             0%                0%          0%            0%
+cand_wrong      98            10%       14%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    75            11%       12%       77%     23%            19%                8%         32%           20%
+digit_dropped   97             9%       14%      100%      0%             7%                0%          7%            0%
+wp10_clean      98            14%       14%       66%     34%             0%                0%          0%            0%
+
+-------- seed/front clean 7400 -- GUARD ON (final)
+fully correct (a)  solver off, width given (current pipeline):  14.1% of 99 reconstructed    14.0% of 100 drawings   topology 48%  counts 58%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  14.3% of 98 reconstructed    14.0% of 100 drawings   topology 49%  counts 58%
+fully correct (bw) solver, GT dimensions, width also given:  15.3% of 98 reconstructed    15.3% of 98 drawings   topology 49%  counts 58%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise           98             5%       14%       73%     27%            11%                1%         78%           22%
+x10             98             9%       14%      100%      0%             0%                0%          0%            0%
+swap            55             9%       15%       96%      4%            13%                0%         16%            4%
+drop            98             9%       14%      100%      0%             0%                0%          0%            0%
+cand_wrong      98            10%       14%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    75            11%       12%       91%      9%            17%                7%         20%            8%
+digit_dropped   97             9%       14%      100%      0%             7%                0%          7%            0%
+wp10_clean      98            14%       14%       73%     27%             3%                0%         14%            0%
+
+-------- seed/front clean 8000 -- BASELINE (--no-guard)
+fully correct (a)  solver off, width given (current pipeline):  20.0% of 100 reconstructed    20.0% of 100 drawings   topology 57%  counts 65%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  20.4% of 98 reconstructed    20.0% of 100 drawings   topology 57%  counts 65%
+fully correct (bw) solver, GT dimensions, width also given:  20.4% of 98 reconstructed    20.4% of 98 drawings   topology 58%  counts 66%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise           98            13%       20%       65%     35%            10%                1%         73%           30%
+x10             98             9%       20%      100%      0%             0%                0%          0%            0%
+swap            47             9%       13%       94%      6%            13%                0%         19%            6%
+drop            98             7%       20%      100%      0%             0%                0%          0%            0%
+cand_wrong      98             8%       20%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    73            12%       19%       60%     40%            21%                7%         45%           32%
+digit_dropped   96             7%       21%      100%      0%             7%                0%          7%            0%
+wp10_clean      98            20%       20%       62%     38%             0%                0%          0%            0%
+
+-------- seed/front clean 8000 -- GUARD ON (final)
+fully correct (a)  solver off, width given (current pipeline):  20.0% of 100 reconstructed    20.0% of 100 drawings   topology 57%  counts 65%
+fully correct (b)  solver, GT dimensions, scale from dimensions:  20.4% of 98 reconstructed    20.0% of 100 drawings   topology 57%  counts 65%
+fully correct (bw) solver, GT dimensions, width also given:  20.4% of 98 reconstructed    20.4% of 98 drawings   topology 58%  counts 66%
+corruption       n  fully correct   clean b  reported  silent  distorted>1mm  silent+distorted  dist>0.4mm  silent+d>0.4
+noise           98            13%       20%       71%     29%            10%                0%         73%           26%
+x10             98             9%       20%      100%      0%             0%                0%          0%            0%
+swap            47             9%       13%       98%      2%            13%                0%         19%            2%
+drop            98             7%       20%      100%      0%             0%                0%          0%            0%
+cand_wrong      98             8%       20%      100%      0%             0%                0%          0%            0%   candidate applied as constraint: 0
+decimal_lost    73            12%       19%       82%     18%            18%                4%         27%           14%
+digit_dropped   96             7%       21%      100%      0%             7%                0%          7%            0%
+wp10_clean      98            19%       20%       67%     33%             2%                0%         12%            0%
+
+-------- tuning seed 1000, gt front, n=100 (half-step rule on / off / guard off): see docs/solver.md
+decimal_lost fully correct 70% / 68% / 68%, silent 16% / 30% / 34%, moved>0.4mm 26% / 42% / 42%; wp10_clean fully correct 75% in all three, moved>0.4mm 7% / 0% / 0%.
+
+solver-off identity: bench_reconstruct --n 100 --seed 7000 --shapes classic, output byte-identical (cmp) between this branch and main 9775d04; fully correct 45.9 %.
