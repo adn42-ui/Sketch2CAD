@@ -76,6 +76,20 @@ def check_seed(seed: int, final_test: bool) -> None:
                          + ", ".join(f"{b.name}={b.seed}" for b in BLOCKS))
 
 
+def check_real_split(split: str | None, final_test: bool) -> None:
+    """Refuse the real-photo "test" split unless explicitly requested (call from every real-data benchmark).
+
+    Use ``real_data.load_index(root, split="dev")`` for tuning; ``split="test"`` only at a milestone, with
+    ``--final-test``, logged in docs/EVALUATION_LOG.md.
+    """
+    from .real_data import RealDataError, check_real_split as _check
+
+    try:
+        _check(split, final_test)
+    except RealDataError as e:
+        raise SystemExit(str(e)) from e
+
+
 def _config(name: str):
     return {"classic": None, "varied": GeneratorConfig.varied(), "annotated": GeneratorConfig.annotated()}[name]
 

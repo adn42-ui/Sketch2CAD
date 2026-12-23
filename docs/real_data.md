@@ -5,7 +5,64 @@ run four short commands and use a free CAD program. The photos plus a correct DX
 become the **real benchmark**: the test that tells us how well Sketch2CAD works on actual paper,
 not on simulated drawings.
 
-**Time per sketch (about 8 to 10 minutes once you have done two or three):**
+## Fast path: draw from a card (about 2 minutes per sketch, no CAD program)
+
+Nobody else is supplying real drawings, so the main way to collect them is to draw parts yourself from
+printed cards. The truth DXF is made **before** you draw, from the same part as the card, so you never
+correct a DXF by hand.
+
+1. **Print the cards** (once for 30 cards, about 15 minutes to generate):
+
+   ```powershell
+   python -m sketch2cad.real_data brief --n 30 --out data/real/briefs
+   ```
+
+   This writes `data/real/briefs/b000/` ... `b029/` (each with `card.png`, `truth.dxf`, `brief.json`) and one
+   printable `data/real/briefs/briefs_b000-b029.pdf`, one A4 page per card. More later:
+   `brief --n 30` again continues after the last card (cards are never overwritten; `--start N` picks a number).
+   A card shows a clean reference drawing (solid outline and holes, dashed bend lines) and, on about 3 in 4
+   cards, the dimensions to write in blue. The other cards are shape only (draw them without dimensions).
+2. **Draw each card by hand, in your own style**: copy it, do not trace it. Draw it as large as the page
+   allows. **Vary the pens and the paper on purpose** (pencil light and dark, ballpoint, fineliner, marker;
+   plain, graph and lined paper), and ideally draw some with your other hand or let a colleague draw a few.
+   Write the dimensions in your own handwriting next to the features.
+3. **Photograph** each drawing as in section 2 (all four corners of the page visible, 2-3 photos, different
+   light and angle).
+4. **Register it**, naming the card it came from:
+
+   ```powershell
+   python -m sketch2cad.real_data add C:\Photos\p1.jpg C:\Photos\p2.jpg --id s001 --brief b007 --pen pencil --paper graph
+   ```
+
+   The thickness, size and dimension flag come from the card, `truth.dxf` is copied in, the draft is made as
+   usual and the truth is checked against your photo at once. Add `--pen` and `--paper` as they were.
+5. **Look at `data/real/s001/truth_overlay.jpg`** (that is the only check). If the lines sit on your
+   drawing, the status is `labelled` and you are done. If the drawing differs from the card (you drew
+   a hole elsewhere, forgot a bend, or the page was not readable), the status is `mismatch` (or stays
+   `draft`): fix `truth.dxf` as in section 4 step 2, or retake the photo, then run `validate s001`.
+
+Free-form sketches (parts you design and draw yourself, no card) are still valuable: they are the
+messier, more varied ones, and the cards only cover the shapes we thought of. Please also draw **some
+free-form sketches** (a third of the set is a good aim) and register them with the manual workflow in
+section 4.
+
+### The dev/test split (never look at "test" photos to tune)
+
+When a sketch is added it is assigned, once and for all, to `dev` or `test` (a hash of its id; about 1 in 3
+is `test`). It is stored as `split` in `index.json` and never changes. The rule:
+
+* **dev** sketches are for development: look at them, tune on them, use them in benchmarks.
+* **test** sketches are the real final test. Do not look at their photos, drafts or outputs to tune
+  anything (checking a `truth_overlay.jpg` to confirm the label is fine, nothing else). They are scored only at
+  a milestone, once, and the result is logged in `docs/EVALUATION_LOG.md`.
+* In code, `load_index(root, split="dev")` for everything that tunes. `split="test"` is refused unless
+  `final_test=True` is passed (and benchmarks must call `evalset.check_real_split(split, final_test)`, the
+  counterpart of `check_seed`). Plain `load_index(root)` returns all entries and is for bookkeeping
+  (`list`, `validate`, `stats`) only.
+
+---
+
+**Time per sketch with the manual workflow (about 8 to 10 minutes once you have done two or three):**
 
 | Step | Minutes |
 |---|---|
@@ -119,6 +176,8 @@ Options:
 | `--no-dimensions` | add this if the sketch has no written dimensions |
 | `--notes` | free text, e.g. "faint pencil, shadow on the right" |
 | `--drawn-by` | free text, who drew it (optional) |
+| `--brief bNNN` | the printed card this was drawn from: copies its truth, takes thickness / size / dimensions from it and validates at once (see the fast path) |
+| `--briefs-dir` | where the cards are (default `data/real/briefs`) |
 
 The converter prints some warnings. Ignore them; they are why you check the draft.
 Open `draft_check.jpg`: the draft is drawn in red (cut) and green (bend) over your page. It shows how
@@ -255,7 +314,9 @@ notched / T / U, complex) and by features (holes, cutouts, bends). Use it to see
     "paper": "graph",
     "has_dimensions": true,
     "notes": "L bracket, 2 bends",
-    "status": "draft"
+    "status": "draft",
+    "brief": "b007",
+    "split": "dev"
   }
 ]
 ```
@@ -271,14 +332,16 @@ notched / T / U, complex) and by features (holes, cutouts, bends). Use it to see
 | `paper` | `plain`, `graph`, `lined`, `other` | yes | |
 | `has_dimensions` | true or false | yes | dimensions/notes written on the sketch |
 | `notes` | string | yes | free text, may be empty |
-| `status` | `draft`, `labelled`, `verified` | yes | see above |
+| `status` | `draft`, `labelled`, `verified`, `mismatch` | yes | see above; `mismatch` = drawn differently from its card, fix `truth.dxf` |
+| `brief` | string or null | no | id of the card it was drawn from |
+| `split` | `dev` or `test` | no (added on load if missing) | fixed at registration; see the split rule at the top |
 
 Any other field, a missing field, a wrong type or a duplicate id is reported with the entry and
 field name when the index is loaded. For code (e.g. the benchmark) use `sketch2cad.real_data`:
 
 ```python
 from sketch2cad.real_data import load_index, load_truth
-for e in load_index("data/real"):
+for e in load_index("data/real", split="dev"):   # "test" needs final_test=True
     if e.status in ("labelled", "verified"):
         pattern = load_truth(e, "data/real")   # a FlatPattern, units mm
 ```
