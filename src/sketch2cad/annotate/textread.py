@@ -33,6 +33,12 @@ from ..ink.classes import TextBox
 from .parse import DEFAULT, ParseParams, ParsedText, Reading, canonical_text, classify, interpret, parse_probs
 from .recognise import CharRecogniser, group_crops, REJECT_INDEX
 
+SPLIT_WIDES = (0.9,)  # glyph-width thresholds (in H) of the extra cut hypotheses
+GAP_ABS, GAP_REL = 0.3, 0.2  # gap rule: wider than GAP_ABS H and GAP_REL H wider than the tightest gap
+GAP_RULE = True  # doubt a number with an unexplained wide gap (round 3)
+SPLIT_HYPOTHESIS = True  # also read with narrower touching glyphs cut (round 3)
+OVERHANG_CHECK = False  # (tried: costs usable correct readings, prevents no wrong one) # word boxes extend beyond the cut characters: doubt (round 3)
+TOUCH_RESCUE = True  # rescue glyphs fused to a line (WP8/9 round 3); False = old behaviour
 MARGIN = 0.1  # of the glyph height, like the ground-truth boxes
 
 
@@ -230,8 +236,42 @@ def _peel_dots(u: np.ndarray, v: np.ndarray, u0: float, u1: float, H: float, ban
     return cuts
 
 
+def _inbox_parts(pts: np.ndarray, d: np.ndarray, nrm: np.ndarray, H: float) -> list[list]:
+    """Glyph-sized pieces of the part of a component inside the word boxes, after taking out the stretch of
+    line that runs along the baseline (a horizontal opening of 1.0 H in the text frame)."""
+    u, v = pts @ d, pts @ nrm
+    iu = np.round(u - u.min()).astype(int)
+    iv = np.round(v - v.min()).astype(int)
+    img = np.zeros((iv.max() + 1, iu.max() + 1), np.uint8)
+    img[iv, iu] = 1
+    img = cv2.morphologyEx(img, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    L = max(3, int(round(1.0 * H)))
+    line = cv2.morphologyEx(img, cv2.MORPH_OPEN, np.ones((1, L), np.uint8))
+    line = cv2.dilate(line, np.ones((3, 3), np.uint8))
+    keep = line[iv, iu] == 0
+    if keep.sum() < 0.05 * H * H:
+        return []
+    kp = pts[keep]
+    win = np.zeros((int(kp[:, 1].max() - kp[:, 1].min()) + 3, int(kp[:, 0].max() - kp[:, 0].min()) + 3), np.uint8)
+    ox, oy = int(kp[:, 0].min()) - 1, int(kp[:, 1].min()) - 1
+    win[(kp[:, 1] - oy).astype(int), (kp[:, 0] - ox).astype(int)] = 1
+    n, lab = cv2.connectedComponents(win, connectivity=8)
+    out = []
+    for k in range(1, n):
+        ty, tx = np.nonzero(lab == k)
+        if len(tx) < 0.04 * H * H:
+            continue
+        q = np.column_stack([tx + ox, ty + oy]).astype(float)
+        a, b = q @ d, q @ nrm
+        w_, h_ = np.ptp(a) + 1, np.ptp(b) + 1
+        if w_ > 1.6 * H or h_ > 1.5 * H or (w_ > 0.8 * H and h_ < 0.25 * H):
+            continue
+        out.append([float(a.min()), float(a.max()) + 1, float(b.min()), float(b.max()) + 1, a, b, ty + oy, tx + ox])
+    return out
+
+
 def segment_chars(ink: np.ndarray, boxes: list[TextBox], ids: list[int], gray: np.ndarray | None = None,
-                  min_extent: float = 2.0) -> tuple[list[tuple[float, float, float, float]], np.ndarray, np.ndarray, float, int]:
+                  min_extent: float = 2.0, wide: float = 1.25) -> tuple[list[tuple[float, float, float, float]], np.ndarray, np.ndarray, float, int]:
     """Character boxes ``(u0, u1, v0, v1)`` of one reading line in its frame, left to right.
 
     Returns ``(boxes, d, nrm, glyph_height, unclaimed)`` where ``unclaimed`` counts glyph-sized ink pieces
@@ -264,7 +304,15 @@ def segment_chars(ink: np.ndarray, boxes: list[TextBox], ids: list[int], gray: n
         if max(np.ptp(u), np.ptp(v)) + 1 < min_extent:
             continue
         item = [float(u.min()), float(u.max()) + 1, float(v.min()), float(v.max()) + 1, u, v, yy + y0, xx + x0]
-        (comps if inside[sel].mean() >= 0.6 else outer).append(item)
+        ins = inside[sel]
+        # Text touching a dimension or part line fuses with it into one component that runs far outside
+        # the word boxes (and may still lie mostly inside them when the line is short): take only the
+        # pixels inside the boxes, minus the stretch of line among them.
+        if TOUCH_RESCUE and (~ins).sum() >= 0.1 * H * H and ins.sum() >= 0.08 * H * H:
+            outer.append(item)
+            comps.extend(_inbox_parts(pts[ins], d, nrm, H))
+            continue
+        (comps if ins.mean() >= 0.6 else outer).append(item)
     # Words the separator cut short ("T" of "T=1.5" left outside its box): glyph-sized ink next to either
     # end of the line, on the same band, is part of it. Long strokes (dimension / part lines) are too big.
     if comps:
@@ -334,7 +382,7 @@ def segment_chars(ink: np.ndarray, boxes: list[TextBox], ids: list[int], gray: n
                 split_merged.append([float(u[sel].min()), float(u[sel].max()) + 1, float(v[sel].min()), float(v[sel].max()) + 1, u[sel], v[sel]])
     merged = split_merged
     for u0, u1, v0, v1, u, v in merged:
-        if (u1 - u0) > 1.25 * H and (v1 - v0) > 0.5 * H:  # touching glyphs
+        if (u1 - u0) > wide * H and (v1 - v0) > 0.5 * H:  # touching glyphs
             cols = np.bincount(np.clip((u - u0).astype(int), 0, int(u1 - u0)), minlength=int(u1 - u0) + 1)
             cuts = _split_wide(cols, u0, H)
             edges = [u0, *cuts, u1]
@@ -351,6 +399,15 @@ def stop_suspicion(chars, H: float) -> list[int]:
     """Slots next to which a full stop may have been lost: a glyph box much wider than its neighbours
     (a stop fused to a digit) or a gap much wider than the others. Indices into ``chars`` (left to right)."""
     tall = [c for c in chars if (c[3] - c[2]) >= 0.4 * H]
+    if GAP_RULE and len(tall) >= 2:
+        # a gap clearly wider than the tightest gap of the line, with no full stop piece in it, is where
+        # a faint full stop may have been (66.5 read as 665): the number is doubted
+        gs = np.array([b[0] - a[1] for a, b in zip(chars[:-1], chars[1:])])
+        if len(gs) >= 2:
+            lo = float(max(gs.min(), 0.0))
+            hits = [i for i, g in enumerate(gs) if g > GAP_ABS * H and g >= lo + GAP_REL * H]
+            if hits:
+                return sorted({j for i in hits for j in (i, i + 1)})
     if len(tall) < 3:
         return []
     widths = np.array([c[1] - c[0] for c in tall])
@@ -429,11 +486,8 @@ def read_slots(rec: CharRecogniser, gray: np.ndarray, polys: list[np.ndarray]) -
     return rec.predict_proba(patches, feats)
 
 
-def read_line(rec: CharRecogniser, gray: np.ndarray, ink: np.ndarray, boxes: list[TextBox], ids: list[int],
-              params: ParseParams = DEFAULT) -> TextRead | None:
-    chars, d, nrm, H, unclaimed = segment_chars(ink, boxes, ids, gray)
-    if not chars:
-        return None
+def _hypothesis(rec, gray, chars, d, nrm, H, params):
+    """Best orientation for one segmentation: ``(key, flip, polys, probs, parsed)``."""
     best = None
     for flip in (False, True):
         polys = _polys(chars, d, nrm, H, flip)
@@ -442,10 +496,50 @@ def read_line(rec: CharRecogniser, gray: np.ndarray, ink: np.ndarray, boxes: lis
         key = (pt.status != "unreadable", pt.best_prob)
         if best is None or key > best[0]:
             best = (key, flip, polys, probs, pt)
+    return best
+
+
+def _per_slot(pt: ParsedText, n: int) -> float:
+    return math.log(max(pt.best_prob, 1e-12)) / max(n, 1)
+
+
+def read_line(rec: CharRecogniser, gray: np.ndarray, ink: np.ndarray, boxes: list[TextBox], ids: list[int],
+              params: ParseParams = DEFAULT) -> TextRead | None:
+    chars, d, nrm, H, unclaimed = segment_chars(ink, boxes, ids, gray)
+    if not chars:
+        return None
+    best = _hypothesis(rec, gray, chars, d, nrm, H, params)
+    rival = None
+    if SPLIT_HYPOTHESIS:
+        # touching glyphs narrower than the usual cut threshold ("28" in a pen that blurs): read the
+        # line again with every such component cut (at each threshold of SPLIT_WIDES), keep the best
+        # reading per slot, and when readings disagree about the value say so instead of picking silently
+        seen = {len(chars)}
+        hyps = [(best, chars)]
+        for wd in SPLIT_WIDES:
+            ch2 = segment_chars(ink, boxes, ids, gray, wide=wd)[0]
+            if len(ch2) in seen or not ch2:
+                continue
+            seen.add(len(ch2))
+            hyps.append((_hypothesis(rec, gray, ch2, d, nrm, H, params), ch2))
+        hyps.sort(key=lambda h: (h[0][0][0], _per_slot(h[0][4], len(h[1]))), reverse=True)
+        best, chars = hyps[0]
+        a = best[4]
+        for h, _c in hyps[1:]:
+            b = h[4]
+            if a.status != "unreadable" and b.status != "unreadable" and (a.kind, a.value, a.count) != (b.kind, b.value, b.count):
+                rival = b
+                break
     _, flip, polys, probs, pt = best
+    if rival is not None and pt.status == "ok":
+        first = Reading(pt.text, pt.kind, pt.value, pt.count, pt.extra, pt.best_prob, "")
+        other = Reading(rival.text, rival.kind, rival.value, rival.count, rival.extra, rival.best_prob, "")
+        pt = ParsedText(pt.text, pt.kind, pt.value, pt.count, pt.extra, min(pt.confidence, 0.35), "ambiguous",
+                        [first, other, *pt.alternatives][: DEFAULT.n_alternatives + 1], pt.argmax_text,
+                        pt.context_changed, pt.grammar_mass, pt.best_prob)
     if stop_suspicion(chars, H):
         pt = _doubt_missing_stop(pt)
-    if unclaimed and pt.status == "ok":
+    if (unclaimed or _box_overhang(chars, boxes, ids, d, H)) and pt.status == "ok":
         pt = _doubt_truncated(pt)
     allp = np.vstack(polys)
     u, v = allp @ d, allp @ nrm
@@ -455,6 +549,17 @@ def read_line(rec: CharRecogniser, gray: np.ndarray, ink: np.ndarray, boxes: lis
                                               np.array([u.min(), v.max()]) @ np.array([d, nrm]))]
     direction = tuple((-d if flip else d).tolist())
     return TextRead(box, pt, probs, H, direction, list(ids))
+
+
+def _box_overhang(chars, boxes: list[TextBox], ids: list[int], d: np.ndarray, H: float) -> bool:
+    """The separator's word boxes reach well past the characters that were cut: something in the word was
+    lost (a glyph that fused with a line, a digit that was not claimed), so a complete-looking reading is
+    not to be trusted."""
+    if not OVERHANG_CHECK or not chars:
+        return False
+    pts = np.vstack([np.asarray(boxes[i].polygon, float) for i in ids]) @ d
+    c0, c1 = min(c[0] for c in chars), max(c[1] for c in chars)
+    return bool((c0 - pts.min()) > 0.6 * H or (pts.max() - c1) > 0.6 * H)
 
 
 def read_text(rec: CharRecogniser, gray: np.ndarray, text_ink: np.ndarray, boxes: list[TextBox],

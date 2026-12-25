@@ -234,16 +234,45 @@ def _group_words(comps: list[Comp], w: float, size: float):
             c = comps[g[0]]
             # a blob of touching glyphs (wider than tall) is a word on its own
             if (c.long >= 1.75 * c.short and max(2.2 * w, 0.0075 * size * 0.6) <= c.short <= GLYPH_MAX * size
-                    and c.long <= 5.0 * c.short and not _is_arc(c, w) and not _has_loop(c, w) and not _solid_bar(c)):
+                    and c.long <= 5.0 * c.short and not _is_arc(c, w) and not _has_loop(c, w)
+                    and not (_solid_bar(c) and c.long >= SOLID_BLOB_LS * c.short)):
                 words.append(g)
                 in_word.add(g[0])
             continue
         for row in _split_rows(comps, g):
-            if _valid_row(comps, row, w):
-                words.append(row)
-                in_word.update(row)
+            if _valid_row(comps, row, w) or not TRIM_ROWS:
+                parts = [row]
+            else:
+                # two tight text lines fused into one row: split with a narrow tolerance; otherwise drop strays
+                parts = [r for r in _split_rows(comps, row, 0.22) if _valid_row(comps, r, w)]
+                if not parts:
+                    t = _trim_row(comps, row, w)
+                    parts = [t] if t else []
+            for r in parts:
+                if _valid_row(comps, r, w):
+                    words.append(r)
+                    in_word.update(r)
     left = [i for i in cand if i not in in_word]
     return words, left
+
+
+def _trim_row(comps: list[Comp], row: list[int], w: float) -> list[int]:
+    """A row that is not valid as a whole, because a stray piece (a dash, a bit of line) joined it: drop the
+    member farthest off the row's line or most different in size, at most twice, and see if the rest is a row."""
+    row = list(row)
+    for _ in range(2):
+        if len(row) <= 2:
+            return []
+        d = _row_axis(comps, row)
+        nrm = np.array([-d[1], d[0]])
+        ctr = np.array([comps[i].center for i in row])
+        off = np.abs((ctr - np.median(ctr, axis=0)) @ nrm)
+        L = np.array([comps[i].long for i in row])
+        score = off / max(float(np.median(L)), 1.0) + np.abs(np.log(L / np.median(L)))
+        row.pop(int(np.argmax(score)))
+        if _valid_row(comps, row, w):
+            return row
+    return []
 
 
 def _clean_word(pieces: list[Comp], g: list[int], H: float, w: float) -> bool:
@@ -254,6 +283,22 @@ def _clean_word(pieces: list[Comp], g: list[int], H: float, w: float) -> bool:
     if not (mx >= 0.28 * H and mx >= 1.4 * w):
         return False
     return _consistent_word(pieces, g)
+
+
+def _multi_words(pieces: list[Comp], words: list[list[int]], H: float, w: float) -> list[int]:
+    """No word is long enough to vouch for itself, but several short ones agree: at least NOTE_MULTI_MIN
+    words of two or more glyphs, none a sliver, glyph heights within NOTE_MULTI_SPREAD of each other."""
+    cand = []
+    for k, g in enumerate(words):
+        if len(g) < 2 or not _consistent_word(pieces, g):
+            continue
+        mx = max(pieces[i].short for i in g)
+        if mx >= 0.28 * H and mx >= 1.4 * w and sum(_solid_bar(pieces[i]) for i in g) <= 0.5 * len(g):
+            cand.append(k)  # (a row of filled convex blobs is a row of dots or dashes, not handwriting)
+    if len(cand) < NOTE_MULTI_MIN:
+        return []
+    hs = [_glyph_h(pieces, words[k]) for k in cand]
+    return cand if max(hs) <= NOTE_MULTI_SPREAD * min(hs) else []
 
 
 def _consistent_word(pieces: list[Comp], g: list[int]) -> bool:
@@ -375,7 +420,7 @@ def _height_from_words(comps: list[Comp], words: list[list[int]], default: float
     return float(np.median(near)) if len(near) else float(peak)
 
 
-def _split_rows(comps: list[Comp], g: list[int]) -> list[list[int]]:
+def _split_rows(comps: list[Comp], g: list[int], tol: float = 0.42) -> list[list[int]]:
     """Cut a group of linked glyphs into straight rows (several text lines can touch each other)."""
     rest = list(g)
     rows = []
@@ -394,7 +439,7 @@ def _split_rows(comps: list[Comp], g: list[int]) -> list[list[int]]:
                     continue
                 d = dd / nd
                 nrm = np.array([-d[1], d[0]])
-                inl = [i for i in rest if abs((ctr[i] - p) @ nrm) <= 0.42 * H]
+                inl = [i for i in rest if abs((ctr[i] - p) @ nrm) <= tol * H]
                 inl.sort(key=lambda i: (ctr[i] - p) @ d)
                 runs, run = [], [inl[0]]
                 for i in inl[1:]:
@@ -637,6 +682,11 @@ def _identity(binary: np.ndarray) -> InkClasses:
     return InkClasses(binary.astype(np.uint8) * CUT, None, [])
 
 
+def _exit(tag: str, binary: np.ndarray) -> InkClasses:
+    DEBUG["exit"] = tag
+    return _identity(binary)
+
+
 def _prepare(comps: list[Comp], H: float, w: float, size: float) -> None:
     for c in comps:
         if c.n >= 3 and (c.x1 - c.x0 + c.y1 - c.y0) <= 0.5 * size:
@@ -658,15 +708,22 @@ MERGE_MIN_LEN, MERGE_GAP = 1.5, 8.0  # collinear long segments with a gap of up 
 CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most this many glyph heights
 EXT_CORNER_RUN = 0.3  # an extension line ends where ink stands beside it for this many glyph heights
 EXT_CORNER_STROKES = 0.6  # ... or this many stroke widths, whichever is less (a part edge meeting the line is only a stroke wide; round 1: 1e9)
+NOTE_MULTI_MIN, NOTE_MULTI_SPREAD = 0, 1.8  # text-only acceptance by several agreeing short words (0 = off)
+SOLID_BLOB_LS = 3.0  # a filled convex blob is a thick dash unless it is shorter than this many widths (0 = old rule: always)
+TRIM_ROWS = False  # drop a stray member from a row that is not valid as a whole (round 3)
+TRIM_WORDS = True  # cut stray pieces (line dashes, arcs) off a word instead of rejecting it (round 3)
+BAND_PAD = 1.6  # half-width margin (px) of the band cut out around a straight segment before the second word look
+RELOOK_H = False  # rerun with the piece-level glyph height when the first look was far off (round 3)
 NOTE_MIN_WORDS, NOTE_MIN_GLYPHS = 1, 3  # text-only acceptance: at least this many clean words of at least this many glyphs
 
 
-def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasses:
+def separate_annotations(binary: np.ndarray, w: float, size: float, _h0: float | None = None) -> InkClasses:
     """Label every ink pixel of ``binary`` (uint8, 1 = ink) as part, dimension graphics or text."""
     binary = (binary > 0).astype(np.uint8)
     DEBUG.clear()
+    DEBUG["exit"] = "accepted"
     if not binary.any():
-        return _identity(binary)
+        return _exit("empty", binary)
     shape = binary.shape
     k = max(3, int(round(FIRST_CLOSE * w)) | 1)
     closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
@@ -676,6 +733,8 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     _prepare(comps, 0.014 * size, w, size)
     words, _ = _group_words(comps, w, size)
     H = _height_from_words(comps, words, 0.016 * size)
+    if _h0 is not None:
+        H = _h0  # second pass: glyph height learned from the pieces of the first pass
     singles = [i for g in words for i in g if len(g) >= 2]
     DEBUG.update(H=H, comps1=comps, wordsets1=words)
     text1 = np.zeros(shape, np.uint8)
@@ -691,7 +750,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     bands = np.zeros(shape, np.uint8)
     for s_ in segs:
         s_.thick = _seg_thickness(dt, s_, w)
-        bands |= _seg_band(shape, s_, 0.5 * s_.thick + 1.6)
+        bands |= _seg_band(shape, s_, 0.5 * s_.thick + BAND_PAD)
     rest = binary & ((1 - bands) | text1)
     DEBUG["bands"] = bands
     pieces = components(rest)
@@ -719,12 +778,35 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     DEBUG["ring_ink"] = ring_ink
     words, lone = _group_words(pieces, w, size)
     if not words:
-        return _identity(binary)
-    H = _height_from_words(pieces, words, H)
+        return _exit("no_words1", binary)
+    H2 = _height_from_words(pieces, words, H)
+    if RELOOK_H and _h0 is None and not (0.75 <= H2 / H <= 1.33):
+        # the first look (whole components, glyphs often fused with lines) got the glyph height wrong, and
+        # with it the shortest line and the size filters: run again with the height the pieces agree on
+        return separate_annotations(binary, w, size, _h0=H2)
+    H = H2
+    if TRIM_WORDS:
+        # a word that picked up a stray piece (a dash of a bend line, an arc of a fillet) beside its glyphs
+        # keeps its glyphs: the strays are cut off the row instead of the whole row being thrown away
+        def _stray(i):
+            c = pieces[i]
+            if _big_arc(c, H, w):
+                return True
+            return any(s_.length >= 4.0 * H and 0.0 <= float(s_.along(c.center)) <= s_.length and abs(float(s_.perp(c.center))) <= 0.3 * H
+                       for s_ in segs)
+
+        trimmed = []
+        for g in words:
+            keep = [i for i in g if not _stray(i)]
+            if len(keep) == len(g):
+                trimmed.append(g)
+            elif len(keep) >= 2 and _valid_row(pieces, keep, w):
+                trimmed.append(keep)
+        words = trimmed
     words = [g for g in words if 0.55 * H <= _glyph_h(pieces, g) <= 1.7 * H
              and not any(_outline_like(pieces[i]) for i in g) and not _circle_like(pieces, g, H)]  # one pen size per drawing; no hole outlines
     if not words:
-        return _identity(binary)
+        return _exit("no_words_after_filter", binary)
     # Fragments of a broken part edge look like glyphs, but they sit ON the line; real text sits beside it.
     def _on_line(g):
         cen = np.mean([pieces[i].center for i in g], axis=0)
@@ -752,7 +834,7 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
 
     words = [g for g in words if not _from_outline(g) and not any(_big_arc(pieces[i], H, w) for i in g)]
     if not words:
-        return _identity(binary)
+        return _exit("no_words_outline", binary)
     lone = [i for i in lone if i not in {j for g in words for j in g}]
     boxes = [_word_box(pieces, g, _glyph_h(pieces, g)) for g in words]
     in_word = {i for g in words for i in g}
@@ -771,8 +853,10 @@ def separate_annotations(binary: np.ndarray, w: float, size: float) -> InkClasse
     if not confirmed:
         # no confirmed dimension line: only clean multi-glyph words are claimed, nothing is claimed as graphics
         keep = [k for k, g in enumerate(words) if _clean_word(pieces, g, H, w)]
+        if len(keep) < NOTE_MIN_WORDS and NOTE_MULTI_MIN > 0:
+            keep = _multi_words(pieces, words, H, w)
         if len(keep) < NOTE_MIN_WORDS:
-            return _identity(binary)
+            return _exit("no_clean_words", binary)
         words = [words[k] for k in keep]
         boxes = [boxes[k] for k in keep]
         in_word = {i for g in words for i in g}

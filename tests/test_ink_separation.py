@@ -227,3 +227,27 @@ def test_extension_line_ends_at_a_corner_only_a_stroke_wide():
     rest = sep._split_ext(t, d, ts, [t, d], 37.0, 4.0, side)
     assert rest is not None and abs(rest.p0[1] - 250) < 6 and rest.length > 200  # the part edge below the corner
     assert abs(t.p1[1] - 250) < 6  # the extension line keeps only the part above it
+
+
+def test_two_short_notes_without_a_dimension_line_are_claimed_when_enabled(monkeypatch):
+    """Round 3 (opt-in, NOTE_MULTI_MIN off by default because it changed unannotated drawings): no single
+    word is long enough to vouch for itself, but two agreeing two-glyph words are."""
+    from sketch2cad.ink import separate as sep
+
+    monkeypatch.setattr(sep, "NOTE_MULTI_MIN", 2)
+    img = _blank()
+    part = _rect_part(img)
+    a = _text(img, "12", (230, 520), scale=1.2)
+    b = _text(img, "45", (500, 520), scale=1.2)
+    cl = _run(img)
+    assert _frac(cl.labels, part, CUT) > 0.95
+    assert _frac(cl.labels, a, TEXT) > 0.6 and _frac(cl.labels, b, TEXT) > 0.6
+    assert len(cl.text_boxes) == 2
+
+
+def test_a_lone_short_word_still_changes_nothing():
+    img = _blank()
+    part = _rect_part(img)
+    _text(img, "12", (230, 520), scale=1.2)
+    cl = _run(img)
+    assert not (cl.labels > CUT).any()
