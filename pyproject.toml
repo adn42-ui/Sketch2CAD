@@ -10,6 +10,8 @@ requires-python = ">=3.11"
 
 [project.scripts]
 sketch2cad-synth = "sketch2cad.synthetic:main"
+sketch2cad = "sketch2cad.convert:main"
+sketch2cad-bench = "sketch2cad.bench:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

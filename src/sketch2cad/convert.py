@@ -24,27 +24,24 @@ using it for anything real.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .detect import detect, draw_detections
-from .dxf_export import save_dxf
+from .detect import draw_detections
 from .geometry import FlatPattern
-from .preprocess import PaperNotFound, PreprocessResult, preprocess
-from .reconstruct import ReconstructOptions, Reconstruction, reconstruct
+from .preprocess import PaperNotFound, PreprocessResult
+from .reconstruct import ReconstructOptions, Reconstruction
+from .pipeline import PipelineOptions, PipelineResult, read_image, run
 from .render import render
 
 
-def _read_image(path: Path) -> np.ndarray:
-    data = np.fromfile(str(path), dtype=np.uint8) if path.is_file() else np.empty(0, np.uint8)
-    img = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
-    if img is None:
-        raise FileNotFoundError(f"could not read an image from {path}")
-    return img
+_read_image = read_image  # kept for callers of the old private name
 
 
 def _fit_height(img: np.ndarray, height: int) -> np.ndarray:
@@ -66,6 +63,7 @@ class ConvertResult:
     warnings: list[str]
     pre: PreprocessResult
     rec: Reconstruction
+    pipeline: PipelineResult | None = None  # every intermediate and the per-stage timings
 
     @property
     def pattern(self) -> FlatPattern | None:
@@ -73,25 +71,27 @@ class ConvertResult:
 
 
 def convert_detailed(photo_path: str | Path, options: ReconstructOptions,
-                     out_root: str | Path = "outputs") -> ConvertResult:
-    """Like ``convert`` but also returns the preprocessing and reconstruction results."""
+                     out_root: str | Path = "outputs", pipeline_options: PipelineOptions | None = None) -> ConvertResult:
+    """Like ``convert`` but also returns the preprocessing and reconstruction results.
+
+    Built on ``pipeline.run``. ``pipeline_options`` (optional) switches on the experimental stages; its
+    ``reconstruct`` / ``out_dir`` are overridden by ``options`` and ``out_root``.
+    """
     photo_path = Path(photo_path)
-    photo = _read_image(photo_path)
+    photo = read_image(photo_path)
     out = Path(out_root) / photo_path.stem
     out.mkdir(parents=True, exist_ok=True)
 
-    pre = preprocess(photo)
-    det = detect(pre.mask)
-    rec = reconstruct(det, pre.page.shape, options)
+    popt = dataclasses.replace(pipeline_options or PipelineOptions(), reconstruct=options, out_dir=out)
+    res = run(photo, popt)
+    pre, det, rec = res.preprocess, res.detections, res.reconstruction
 
+    t0 = time.perf_counter()
     mask_view = cv2.cvtColor(255 - pre.mask, cv2.COLOR_GRAY2BGR)
     found = draw_detections(mask_view, det)
     panels = [_fit_height(mask_view, 600), _fit_height(found, 600)]
     if rec.pattern is not None:
-        pattern = rec.pattern
-        save_dxf(pattern, out / "part.dxf")
-        pattern.to_json(out / "part.json")
-        clean, _ = render(pattern, px_per_mm=4.0)
+        clean, _ = render(rec.pattern, px_per_mm=4.0)
         cv2.imwrite(str(out / "part.png"), clean)
         panels.append(_fit_height(clean, 600))
     gap = np.full((600, 16, 3), 90, np.uint8)
@@ -99,8 +99,8 @@ def convert_detailed(photo_path: str | Path, options: ReconstructOptions,
     for p in panels[1:]:
         row += [gap, p]
     cv2.imwrite(str(out / "comparison.jpg"), np.hstack(row))
-    warnings = rec.warnings if rec.pattern is not None else rec.warnings + ["No DXF written."]
-    return ConvertResult(out, warnings, pre, rec)
+    res.timings_ms["render"] = 1000 * (time.perf_counter() - t0)
+    return ConvertResult(out, res.warnings, pre, rec, res)
 
 
 def convert(photo_path: str | Path, options: ReconstructOptions, out_root: str | Path = "outputs") -> tuple[Path, list[str]]:

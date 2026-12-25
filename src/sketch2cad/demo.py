@@ -24,8 +24,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .detect import detect, draw_detections
-from .preprocess import PaperNotFound, preprocess
+from .detect import draw_detections
+from .pipeline import PipelineOptions, read_image
+from .pipeline import run as run_pipeline
+from .preprocess import PaperNotFound
 
 
 def _fit_height(img: np.ndarray, height: int) -> np.ndarray:
@@ -37,15 +39,12 @@ def _fit_height(img: np.ndarray, height: int) -> np.ndarray:
 
 def run(photo_path: str | Path, out_root: str | Path = "outputs") -> Path:
     photo_path = Path(photo_path)
-    # imdecode(fromfile) instead of imread: works with any characters in Windows paths.
-    data = np.fromfile(str(photo_path), dtype=np.uint8) if photo_path.is_file() else np.empty(0, np.uint8)
-    photo = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
-    if photo is None:
-        raise FileNotFoundError(f"could not read an image from {photo_path}")
+    photo = read_image(photo_path)
     out = Path(out_root) / photo_path.stem
     out.mkdir(parents=True, exist_ok=True)
 
-    result = preprocess(photo)
+    res = run_pipeline(photo, PipelineOptions(detect_only=True))
+    result, det = res.preprocess, res.detections
 
     outlined = photo.copy()
     thickness = max(2, int(0.004 * max(photo.shape[:2])))
@@ -57,7 +56,6 @@ def run(photo_path: str | Path, out_root: str | Path = "outputs") -> Path:
     cv2.imwrite(str(out / "1_detected_page.jpg"), outlined)
     cv2.imwrite(str(out / "2_flattened.png"), result.page)
     cv2.imwrite(str(out / "3_ink_mask.png"), mask_view)
-    det = detect(result.mask)
     found = draw_detections(cv2.cvtColor(mask_view, cv2.COLOR_GRAY2BGR), det)
     cv2.imwrite(str(out / "4_detections.png"), found)
     print(f"Found {len(det.cut_lines)} cut lines, {len(det.bend_lines)} bend lines, "
