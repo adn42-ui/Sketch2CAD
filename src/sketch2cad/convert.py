@@ -78,11 +78,13 @@ def convert_detailed(photo_path: str | Path, options: ReconstructOptions,
     ``reconstruct`` / ``out_dir`` are overridden by ``options`` and ``out_root``.
     """
     photo_path = Path(photo_path)
-    photo = read_image(photo_path)
+    popt0 = pipeline_options or PipelineOptions()
+    # Photos are decoded here exactly as before; digital / auto inputs are decoded by the pipeline (alpha, dpi).
+    photo = read_image(photo_path) if popt0.input == "photo" else photo_path
     out = Path(out_root) / photo_path.stem
     out.mkdir(parents=True, exist_ok=True)
 
-    popt = dataclasses.replace(pipeline_options or PipelineOptions(), reconstruct=options, out_dir=out)
+    popt = dataclasses.replace(popt0, reconstruct=options, out_dir=out)
     res = run(photo, popt)
     pre, det, rec = res.preprocess, res.detections, res.reconstruction
 
@@ -117,11 +119,23 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--thickness", type=float, default=1.0, help="sheet thickness in mm (default 1.0)")
     parser.add_argument("--grid", type=float, default=0.5, help="round dimensions to this many mm (default 0.5)")
     parser.add_argument("--out", default="outputs", help="folder for the results")
+    parser.add_argument("--input", choices=("photo", "digital", "auto"), default="photo",
+                        help="photo: a photo of paper (default); digital: an exported drawing / screenshot "
+                        "(PNG incl. transparent, JPG); auto: decide from the image")
+    parser.add_argument("--digital", action="store_true", help="shorthand for --input digital")
+    parser.add_argument("--width", dest="width_mm", type=float, help="same as --width-mm")
+    parser.add_argument("--height", dest="height_mm", type=float, help="same as --height-mm")
     args = parser.parse_args(argv)
     opts = ReconstructOptions(width_mm=args.width_mm, height_mm=args.height_mm,
                               thickness=args.thickness, grid_mm=args.grid)
+    mode = "digital" if args.digital else args.input
     try:
-        out, warnings = convert(args.photo, opts, args.out)
+        if mode == "photo":
+            out, warnings = convert(args.photo, opts, args.out)
+        else:
+            r = convert_detailed(args.photo, opts, args.out, PipelineOptions(input=mode))
+            out, warnings = r.out, r.warnings
+            print(f"input treated as: {r.pipeline.input_mode}")
     except FileNotFoundError as e:
         sys.exit(str(e))
     except PaperNotFound as e:

@@ -27,9 +27,10 @@ import numpy as np
 
 from .detect import Detections, detect
 from .dxf_export import save_dxf
-from .preprocess import PreprocessResult, preprocess
+from .preprocess import PaperNotFound, PreprocessResult, preprocess
 from .reconstruct import ReconstructOptions, Reconstruction, reconstruct
 
+_DEFAULT_DPI = 96.0
 STAGES = ("read", "preprocess", "detect", "annotate", "reconstruct", "export")
 
 
@@ -63,6 +64,12 @@ class PipelineOptions:
     #: still produced in memory (``PipelineResult.dxf_bytes``).
     out_dir: str | Path | None = None
     seed: int = 0  # detector seed
+    #: Kind of image: "photo" (default, unchanged: find the page, undo perspective), "digital" (a raster export from
+    #: a drawing app or a screenshot: no page, see ``digital.py``) or "auto" (decide from the image; falls back to
+    #: digital if no page is found).
+    input: str = "photo"
+    #: Digital input only: the file's dpi when ``run`` is given an array (a path supplies its own).
+    digital_dpi: float | None = None
 
 
 @dataclass
@@ -82,6 +89,10 @@ class PipelineResult:
     dxf_bytes: bytes | None = None
     warnings: list[str] = field(default_factory=list)
     timings_ms: dict[str, float] = field(default_factory=dict)
+    #: "photo" or "digital": what was actually used (relevant for input="auto").
+    input_mode: str = "photo"
+    digital: object | None = None  # digital.DigitalInfo when the input was digital
+    input_evidence: dict | None = None  # auto-detection evidence
 
     @property
     def mask(self) -> np.ndarray:
@@ -137,19 +148,51 @@ def _read_annotations(pre: PreprocessResult, det: Detections, params=None, recog
 def run(photo: str | Path | np.ndarray, options: PipelineOptions | None = None) -> PipelineResult:
     """Run the pipeline on a photo (path or BGR array). Raises ``FileNotFoundError`` / ``PaperNotFound``."""
     opt = options or PipelineOptions()
+    if opt.input not in ("photo", "digital", "auto"):
+        raise ValueError(f"input must be 'photo', 'digital' or 'auto', not {opt.input!r}")
     timings: dict[str, float] = {}
-    if isinstance(photo, (str, Path)):
-        with _timed(timings, "read"):
-            img = read_image(photo)
+    mode, evidence, dig, dpi = "photo", None, None, opt.digital_dpi
+    if opt.input == "photo":
+        if isinstance(photo, (str, Path)):
+            with _timed(timings, "read"):
+                img = read_image(photo)
+        else:
+            img = photo
+        with _timed(timings, "preprocess"):
+            pre = preprocess(img)
     else:
-        img = photo
-    with _timed(timings, "preprocess"):
-        pre = preprocess(img)
+        from . import digital as _digital
+        raw = photo
+        with _timed(timings, "read"):
+            if isinstance(photo, (str, Path)):
+                raw, dpi = _digital.load_any(photo)
+        mode = opt.input
+        if mode == "auto":
+            mode, evidence = _digital.classify_input(raw)
+        pre = None
+        if mode == "photo":
+            try:
+                with _timed(timings, "preprocess"):
+                    img = read_image(photo) if isinstance(photo, (str, Path)) else _digital.to_bgr(raw)[0]
+                    pre = preprocess(img)
+            except PaperNotFound:
+                if opt.input != "auto":
+                    raise
+                mode = "digital"
+                evidence = dict(evidence or {}, reason="no page found in the image: treated as digital")
+        if mode == "digital":
+            with _timed(timings, "preprocess"):
+                img = _digital.to_bgr(raw)[0]
+                pre, dig = _digital.digital_preprocess(raw, dpi)
     want_annotations = opt.read_annotations or opt.solve
     with _timed(timings, "detect"):
         det = detect(pre.mask, opt.seed, separate=opt.separate_text or want_annotations)
-    res = PipelineResult(img, pre, det, timings_ms=timings)
+    res = PipelineResult(img, pre, det, timings_ms=timings, input_mode=mode, digital=dig, input_evidence=evidence)
     ropt = opt.reconstruct
+    if dig is not None and not (ropt.width_mm or ropt.height_mm):
+        # No A4 page in a digital image: the fallback scale is the file's dpi (96 if unknown), a guess.
+        import dataclasses
+        ropt = dataclasses.replace(ropt, page_long_side_mm=max(pre.page.shape[:2]) / dig.assumed_px_per_mm)
     if want_annotations:
         with _timed(timings, "annotate"):
             from .dimensions import from_read_annotations
@@ -167,6 +210,15 @@ def run(photo: str | Path | np.ndarray, options: PipelineOptions | None = None) 
     res.reconstruction = rec
     res.solve_report = rec.solve_report
     res.warnings = rec.warnings if rec.pattern is not None else rec.warnings + ["No DXF written."]
+    if dig is not None:
+        res.warnings = [w for w in res.warnings if not w.startswith("No dimension given: scale assumes the page is A4")]
+        if not (ropt.width_mm or ropt.height_mm):
+            if rec.pattern is not None:
+                a = rec.pattern.metadata.get("assumed", [])
+                rec.pattern.metadata["assumed"] = ["scale (guess from dpi)" if x.startswith("scale (A4") else x for x in a]
+            res.warnings.insert(0, "Digital image with no size given: the real size is a GUESS (assumes "
+                                f"{dig.dpi or _DEFAULT_DPI:g} dpi, i.e. 1 px = {25.4 / (dig.dpi or _DEFAULT_DPI):.3f} mm). "
+                                "Pass --width-mm and/or --height-mm for real dimensions.")
     if rec.pattern is not None:
         with _timed(timings, "export"):
             if opt.out_dir is not None:
