@@ -437,3 +437,32 @@ def test_search_alignment_survives_wrong_draft_guess_and_binding(tmp_path):
     for a in (good, bad):
         assert a.inlier_frac >= 0.8 and a.residual_mm < 2.0, (a.inlier_frac, a.residual_mm)
     assert abs(bad.scale / ppm - 1) < 0.08
+
+
+def _card_mask(number: int):
+    from sketch2cad.preprocess import preprocess
+
+    pattern, _ = rd.brief_pattern(number)
+    rng = np.random.default_rng([number, 9])
+    sketch, _ = sketchify(pattern, make_render_info(pattern, 4.0, margin_mm=25.0), rng)
+    photo, _, _ = photograph(sketch, rng)
+    return pattern, preprocess(photo).mask
+
+
+def _fits(pattern, mask) -> tuple[bool, rd.Alignment]:
+    a = rd.fit_alignment(pattern, mask, search=True)
+    rep = rd.ValidationReport("x", True, info=rd.describe(pattern), alignment=a)
+    return rd._brief_fit_ok(rep), a
+
+
+def test_card_fit_accepts_a_stretched_drawing_but_not_a_different_part():
+    p4, m4 = _card_mask(4)
+    ok, a = _fits(p4, m4)
+    assert ok and abs(a.aspect - 1) < 0.08
+    stretched = cv2.resize(m4, (m4.shape[1], int(m4.shape[0] * 1.12)), interpolation=cv2.INTER_NEAREST)
+    ok, a = _fits(p4, stretched)  # same part, drawn 12 % too tall
+    assert ok, (a.inlier_frac, a.residual_mm, a.aspect)
+    assert rd.ASPECT_LIMITS[0] <= a.aspect <= rd.ASPECT_LIMITS[1] and abs(a.shear) <= rd.MAX_SHEAR
+    p3, m3 = _card_mask(3)
+    ok, a = _fits(p4, m3)  # a different part must still fail
+    assert not ok, (a.inlier_frac, a.residual_mm, a.aspect)

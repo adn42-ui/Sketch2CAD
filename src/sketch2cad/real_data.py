@@ -363,7 +363,11 @@ def _densify(poly: np.ndarray, step: float) -> np.ndarray:
 
 @dataclass
 class Alignment:
-    """px = scale * R(theta) @ (x, -y) + t  (the -y turns y-up mm into y-down pixels)."""
+    """px = scale * R(theta) @ A @ (x, -y) + t  (the -y turns y-up mm into y-down pixels).
+
+    ``A = [[1, shear], [0, aspect]]`` is identity for a similarity (the default). A card-drawn sketch is fitted with a
+    bounded affine (``ASPECT_LIMITS``, ``MAX_SHEAR``): people copy roughly, they do not trace.
+    """
 
     scale: float  # px per mm
     theta: float  # radians
@@ -371,10 +375,13 @@ class Alignment:
     ty: float
     residual_px: float = 0.0  # median distance of the outline to the nearest ink pixel
     inlier_frac: float = 0.0  # share of the outline within a few stroke widths of ink
+    aspect: float = 1.0  # y scale relative to x scale (in the part's own frame)
+    shear: float = 0.0
 
     def apply(self, pts_mm: np.ndarray) -> np.ndarray:
         c, s = math.cos(self.theta), math.sin(self.theta)
-        x, y = pts_mm[:, 0], -pts_mm[:, 1]
+        v = -pts_mm[:, 1] * self.aspect
+        x, y = pts_mm[:, 0] + self.shear * v, v
         return np.column_stack([self.scale * (c * x - s * y) + self.tx, self.scale * (s * x + c * y) + self.ty])
 
     @property
@@ -445,7 +452,10 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
     # the part cannot be much bigger than the ink, nor tiny compared with it (see cost)
 
     def make(params) -> Alignment:
-        s, th, tx, ty = params
+        s, th, tx, ty = params[:4]
+        if len(params) > 4:
+            return Alignment(abs(s), th, tx, ty, aspect=float(np.clip(math.exp(params[4]), *ASPECT_LIMITS)),
+                             shear=float(np.clip(params[5], -MAX_SHEAR, MAX_SHEAR)))
         return Alignment(abs(s), th, tx, ty)
 
     def box_scale(th: float) -> float:
@@ -502,7 +512,16 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
         c = cost(x, 20.0)
         if best is None or c < best[0]:
             best = (c, x)
-    a = make(best[1])
+    x = best[1]
+    if search:  # bounded affine refinement: same part, drawn a little stretched or skewed
+        x = np.concatenate([x, [0.0, 0.0]])
+        for cap, k in ((20.0, 1.0), (10.0, 0.5)):
+            steps = np.array([0.03 * x[0], 0.02, 8.0, 8.0, 0.06, 0.04]) * k
+            sim = [x] + [x + np.eye(6)[i] * steps[i] for i in range(6)]
+            r = minimize(cost, x, args=(cap,), method="Nelder-Mead",
+                         options={"xatol": 1e-3, "fatol": 1e-4, "maxiter": 900, "initial_simplex": np.array(sim)})
+            x = r.x
+    a = make(x)
     d = _sample_dt(dt, a.apply(pts), 1e6)
     stroke = max(2.0, 0.003 * max(h, w))
     a.residual_px = float(np.median(d))
@@ -560,6 +579,8 @@ def draw_overlay(page: np.ndarray, pattern: FlatPattern, a: Alignment, label: st
             pts = np.round(a.apply(poly) * 16).astype(np.int32).reshape(-1, 1, 2)
             cv2.polylines(img, [pts], False, color, thick, cv2.LINE_AA, shift=4)
     cap = f"{label}  fit: median gap {a.residual_mm:.1f} mm, {100 * a.inlier_frac:.0f}% of outline on ink"
+    if a.aspect != 1.0 or a.shear != 0.0:
+        cap += f", aspect x{a.aspect:.2f}, shear {a.shear:+.2f}"
     cv2.rectangle(img, (0, 0), (img.shape[1], 30), (255, 255, 255), -1)
     cv2.putText(img, cap, (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1, cv2.LINE_AA)
     cv2.putText(img, "red = cut, green = bend", (8, img.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
@@ -595,6 +616,8 @@ BRIEFS_DIR = "briefs"  # under the data root
 # these if good drawings get "mismatch").
 BRIEF_MIN_ON_INK = 0.6
 BRIEF_MIN_GAP_MM = 3.0
+ASPECT_LIMITS = (0.80, 1.25)  # card sketches: how much taller/wider than the card the drawing may be
+MAX_SHEAR = 0.10
 BRIEF_GAP_FRAC = 0.03  # of the part's longer side
 
 
@@ -773,6 +796,8 @@ def validate_entry(root: str | Path, entry: Entry, *, write_overlays: bool = Tru
     if a is not None:
         rep.info["fit_gap_mm"] = a.residual_mm
         rep.info["fit_on_ink"] = a.inlier_frac
+        if entry.brief:
+            rep.info["fit_aspect"], rep.info["fit_shear"] = a.aspect, a.shear
         if a.inlier_frac < 0.5:
             rep.warnings.append(f"only {100 * a.inlier_frac:.0f}% of the outline lies on the drawn lines: open "
                                 "truth_overlay.jpg and look for a wrong dimension, a missing feature or a shifted part")
@@ -807,6 +832,9 @@ def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verifie
             continue
         rep = validate_entry(root, e)
         reports.append(rep)
+        if rep.ok and e.brief and "fit_aspect" in rep.info:
+            tag = f"[card fit: aspect x{rep.info['fit_aspect']:.2f}, shear {rep.info['fit_shear']:+.2f}]"
+            e.notes = (re.sub(r"\s*\[card fit:[^\]]*\]", "", e.notes) + " " + tag).strip()
         if rep.ok:
             if e.brief and not _brief_fit_ok(rep):
                 # drawn from a card, so the card's truth is only trusted if it lines up with the drawing
@@ -833,6 +861,8 @@ def _fmt_report(r: ValidationReport) -> str:
         if "fit_gap_mm" in i:
             lines.append(f"  overlay fit: median gap {i['fit_gap_mm']:.1f} mm, {100 * i['fit_on_ink']:.0f}% of outline "
                          "on ink (see truth_overlay.jpg)")
+        if "fit_aspect" in i:
+            lines.append(f"  card fit: aspect change x{i['fit_aspect']:.2f}, shear {i['fit_shear']:+.2f}")
     lines += [f"  error: {e}" for e in r.errors]
     lines += [f"  warning: {w}" for w in r.warnings]
     return "\n".join(lines)

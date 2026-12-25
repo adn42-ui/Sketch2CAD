@@ -350,9 +350,18 @@ for e in load_index("data/real", split="dev"):   # "test" needs final_test=True
 
 For sketches drawn from a card (`--brief`) the fit does not trust the draft: spiral binding, punched holes and
 border components are removed from the ink, then all four right-angle rotations and part sizes from 30 to 98 % of the
-page are scanned over every position, and the best few are refined (the draft's own guess is one more start). Only a
-similarity is fitted, so a drawing whose proportions differ from the card (say 7 % taller) can still be `mismatch`:
-fix `truth.dxf` to what you drew.
+page are scanned over every position, and the best few are refined (the draft's own guess is one more start). The card says "copy roughly", so the check is "same part", not "same proportions": after the similarity search a bounded
+affine refinement runs (separate x and y scale with the aspect change limited to 0.80-1.25, shear limited to
++-0.10, rotation free). The mismatch test and the overlay use this fit, and the fitted aspect change and shear are
+written in the overlay caption, in `validate`'s report and in the entry's `notes` (`[card fit: aspect x0.93, shear
++0.02]`). The thresholds are unchanged (at least 60 % of the outline on ink, median gap at most max(3 mm, 3 % of the
+longer side)). A different part, or a drawing that needs more stretch than the limits, is still `mismatch`; fix
+`truth.dxf` to what you drew. Sketches without a card keep the plain similarity fit.
+
+**For the real benchmark (WP16):** card sketches *with* dimensions are scored against the card's true millimetres (the
+solver should recover them from the written values, so the drawing's own proportions do not matter). Shape-only card
+sketches have no written size to recover, so they are scored on topology, feature counts and affine-aligned
+positions, not on absolute size.
 
 The photo is flattened with the normal page detection (the page corners become a rectangle). The
 DXF has no idea where it sits on that page, so a similarity transform (one scale, a rotation and a
