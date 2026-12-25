@@ -26,6 +26,7 @@ BENCHMARKS: dict[str, tuple[str, str]] = {
     "annotate": ("sketch2cad.annotate.bench_annotate", "annotation reading and association (WP10, experimental)"),
     "chars": ("sketch2cad.annotate.bench_chars", "character recogniser"),
     "preprocess": ("sketch2cad.bench_preprocess", "page finding and ink mask"),
+    "digital": ("sketch2cad.bench_digital", "digital-drawing input vs photos (synthetic)"),
 }
 
 
