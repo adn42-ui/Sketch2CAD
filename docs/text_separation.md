@@ -141,3 +141,17 @@ separator returns the mask unchanged):
   glyph, available in `annotate/recognise.py`) would probably separate junk words from real ones far
   better than any shape statistic tried here; it was not used because it would make separation depend on
   the trained model.
+
+
+## Round 3 additions (text recall; details and numbers in `docs/text_recall_round.md`)
+
+All synthetic. Two small changes in `separate.py`, both on by default: stray pieces (a bend-line dash, a fillet
+arc) are cut off a word instead of the whole word being rejected (`TRIM_WORDS`), and a single filled convex blob of
+touching glyphs is rejected as a thick dash only when it is at least 3 stroke widths long (`SOLID_BLOB_LS`).
+On the tuning drawings (seed 1000) boxes covering a word go 164 -> 169 of 256; `bench_ink` seed 7400 text recall
+0.572 -> 0.576 at precision 0.820, word recall 0.516 -> 0.525. Unannotated drawings are unchanged (same three
+rows of 300). Not used, because they changed unannotated drawings or did not help: acceptance by several short
+words (`NOTE_MULTI_MIN`), a second pass with a corrected glyph height (`RELOOK_H`), row trimming (`TRIM_ROWS`),
+other band margins (`BAND_PAD`). The text lost most often is text sitting on or fused to a line and thick-pen blobs
+below the grouping's reach; the 0.90 / 0.90 target remains out of reach. The "not a character" evidence of the
+recogniser was not used.

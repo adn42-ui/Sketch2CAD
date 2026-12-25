@@ -38,37 +38,88 @@ Reading these:
   point lost, 22 other. 16 of the 43 wrong strings had parse status `ok` (confident), 9 of them digits
   dropped, 2 point lost. Point-bearing texts read: 14 of 49 lost the point.
 
-## What was changed (all in `annotate/textread.py`; the separator code is unchanged except a debug tag)
+## What was changed
 
-1. **Glyphs fused to a line** (`TOUCH_RESCUE`). A component that reaches well outside the word boxes
+`annotate/textread.py` (switches are module constants so before/after runs can be repeated):
+
+1. **Glyphs fused to a line** (`TOUCH_RESCUE`, on). A component that reaches well outside the word boxes
    (>= 0.1 H^2 pixels) is replaced by the pixels inside the boxes, with the stretch of line among them
-   (a 1.0 H opening along the baseline) removed. Before, such a component was either dropped completely
-   or taken whole, line included.
-2. **Fused glyph hypotheses** (`SPLIT_HYPOTHESIS`). The line is read twice, once with the usual cut
-   threshold (1.25 H) and once cutting every touching component wider than 0.9 H. The reading with the
-   better per-slot probability wins; if the two disagree about kind or value the result is
-   `ambiguous` with both listed, never a silent pick.
-3. **Box overhang** (`OVERHANG_CHECK`). If the separator's word boxes extend more than 0.6 H beyond the cut
-   characters, something in the word was lost; an `ok` reading becomes `ambiguous`.
-4. **Gap rule for decimal points** (`GAP_RULE`). A gap wider than 0.2 H and 0.15 H wider than the tightest gap
-   of the line, with no full-stop piece in it, makes the number doubtful: the readings with a point
-   inserted are listed and the reading is `ambiguous` (the old rule only triggered for gaps above 0.45 H).
+   (a 1.0 H opening along the baseline) removed. Before, such a component was dropped completely (no reading
+   line at all) or taken whole, line included.
+2. **Fused glyph hypotheses** (`SPLIT_HYPOTHESIS`, on). The line is read twice, with the usual cut threshold
+   (1.25 H) and with every touching component wider than 0.9 H cut. The better per-slot reading wins; if the
+   two disagree about kind or value the result is `ambiguous` with both listed, never a silent pick. A third
+   threshold (0.72 H) changed nothing and is not used.
+3. **Gap rule for decimal points** (`GAP_RULE`, on; `GAP_ABS` 0.3 H, `GAP_REL` 0.2 H). A gap wider than
+   0.3 H and 0.2 H wider than the tightest gap of the line, with no full-stop piece in it, makes the number
+   doubtful: the readings with a point inserted are listed and the reading is `ambiguous`.
+4. **Box overhang** (`OVERHANG_CHECK`, **off**). Doubting a reading whose word boxes extend beyond the cut
+   characters cost 4 usable correct readings and prevented no wrong one on the tuning set; left in the code,
+   off.
 
-Each switch is a module constant in `textread.py` so before/after runs can be repeated.
+`ink/separate.py` (separation of unannotated drawings unchanged: see the regression section):
 
-## Effect on the tuning set (seed 1000, 60 drawings, synthetic)
+5. **Strays cut off a word** (`TRIM_WORDS`, on). A word that picked up a dash of a bend line or a fillet arc
+   is no longer thrown away; the stray pieces are removed and the glyphs kept if they still form a row.
+6. **Thick-pen blobs** (`SOLID_BLOB_LS` 3.0). A single filled convex blob of touching glyphs was always rejected
+   as a thick dash; now only when it is at least 3 widths long.
+7. Tried and **not used** (all measured on the tuning set, seed 1000, 60 drawings, 256 annotations):
+   * Re-running the separator with the glyph height learned from the second look (`RELOOK_H`): word recall
+     0.613 -> 0.578. Even the true glyph height (oracle) gives 156 of 256 words against 164 now, so the first-look
+     height error is not the bottleneck.
+   * Text-only acceptance by two or more agreeing short words (`NOTE_MULTI_MIN`): +3 words on the tuning set,
+     but 4 of 300 unannotated reporting drawings (classic 7000 rows 72, 76, 105; varied 7100 row 61) and
+     1 of 100 on seed 1001 started to change. Off by default (a unit test shows it works when enabled).
+   * `NOTE_MIN_GLYPHS` 2: found 164 -> 173 but 10 of 120 unannotated tuning drawings change.
+   * Band margin around line segments (`BAND_PAD`) 0 / 0.6 / 3.0 px: no gain or lower precision.
+   * Splitting a fused two-line row with a tight tolerance and trimming rows (`TRIM_ROWS`): +1 word but one more
+     unannotated row changed. Off.
+   Where the rest goes (tuning set, words not covered by a box): 26 have glyph pieces that are fused blobs
+   below the word grouping's reach, 14 have ink eaten by line bands, 11 drawings are rejected by the acceptance
+   rule, 5 pieces form a word whose box misses.
 
-| | baseline | after |
+Isolated effects on the tuning set for the reading stage (status counts of annotations that have a reading line):
+all four reading switches off: 74 confident right / 14 confident wrong; hypotheses off: 68 / 12; final
+configuration: 74 right / 6 confident wrong, 29 ambiguous with the best guess right, 26 ambiguous with it wrong.
+
+## Results (all synthetic)
+
+Tuning set (seed 1000, 60 drawings, 256 annotations), `bench_textloss`:
+
+| | baseline | final |
 |---|---|---|
-| annotations with a reading line | 132 | 146 |
-| final string right | 89 (34.8 %) | 100 (39.1 %) |
-| wrong strings with status `ok` (confident) | 16 | 6 |
-| of these, digits dropped / point lost | 9 / 2 | 1 / 4 |
+| annotations with a reading line | 132 | 149 |
+| final string right | 89 (34.8 %) | 101 (39.5 %) |
+| wrong but confident (status ok) | 16 (digits dropped 9, point lost 2) | 6 (digits dropped 1, point lost 4) |
+| separator word boxes covering a word (>= 80 %) | 164 / 256 | 169 / 256 |
 
-(Intermediate: touch rescue alone 90 right; with hypotheses and overhang 96; with gap rule 96 and confident
-wrong 5; with the all-component line removal 100 and 6.)
+Development seeds, n = 100 each (run once before the changes, once after):
 
-## Status at the time of the shutdown note
+| | seed 7400 before -> after | seed 8000 before -> after |
+|---|---|---|
+| found by a text line | 0.449 -> 0.505 | 0.521 -> 0.566 |
+| level 1 (oracle text and geometry) | 0.905 -> 0.905 | 0.949 -> 0.949 |
+| level 2 (oracle geometry, real text) | 0.197 -> 0.194 | 0.268 -> 0.268 |
+| level 3 (end to end) | 0.117 -> 0.112 | 0.194 -> 0.196 |
+| wrong but confident, level 2 / level 3 | 17 / 20 -> 16 / 17 | 17 / 21 -> 11 / 14 |
+| string accuracy of found texts (after context) | 0.562 -> 0.615 | 0.673 -> 0.669 |
+| ambiguous readings, share of found (level 2) | 0.293 -> 0.415 | 0.245 -> 0.338 |
 
-The final seed-7400/8000 `bench_annotate` runs were still running (machine heavily loaded), see
-`docs/WIP_STATUS_text_recall.md`. Numbers below are what exists; none is final for WP10 levels 2/3.
+Honest reading: more texts are found and fewer wrong readings are confident, but the end-to-end correct
+rate did not move (the added texts are the hard ones and come out ambiguous), so **WP10 levels 2 and 3 are
+unchanged within noise, and the 85 % target is still far**.
+
+`bench_ink --seed 7400`: text P / R 0.820 / 0.572 -> 0.820 / 0.576, dimension P / R 0.703 / 0.371 -> 0.705 / 0.377,
+word recall 0.516 -> 0.525, word-box precision 0.808 -> 0.815. **WP8 (0.90 / 0.90) is not met.**
+
+`bench_chars` (recogniser untouched, test cache rebuilt): 96.44 % on held-out synthetic (target 97 %, **not met**);
+EMNIST digits test 99.15 %. No retraining, no new model, no use of the "not a character" class in the separator.
+
+Regression: `bench_detect` classic 7000 n=100 default is identical to main (timing line aside). Rows of
+unannotated drawings whose separation changes anything, old code (main) against final code, same pixel counts:
+classic 7000 n=200: row 199 only (2051 px, before and after); varied 7100 n=100: rows 53 and 79 only
+(6480 and 5862 px, before and after). So 3 of 300, exactly as before, and no new row. (With
+`NOTE_MULTI_MIN` = 2 four more rows changed, which is why it is off.)
+
+Unannotated safety (separation changes at all): tuning seeds 1000: 1 of 60 classic, 0 of 60 varied; seed 1001:
+0 of 100 classic, 1 of 100 varied (the same rows as before).
