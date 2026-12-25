@@ -391,9 +391,36 @@ def _sample_dt(dt: np.ndarray, px: np.ndarray, cap: float) -> np.ndarray:
     return np.minimum(v, cap)
 
 
+def clean_ink(mask: np.ndarray) -> np.ndarray:
+    """Drop what is not drawing: components touching the page border (spiral binding, page edge, table) and
+    small solid blobs (punched holes, stains). Drawn strokes are thin, so their bounding boxes are mostly empty."""
+    h, w = mask.shape[:2]
+    on = (mask > 0).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(on, connectivity=8)
+    m = 0.02 * max(h, w)
+    keep = np.ones(n, bool)
+    keep[0] = False
+    for i in range(1, n):
+        x, y, cw, ch, area = st[i]
+        touches = x < m or y < m or x + cw > w - m or y + ch > h - m
+        solid = area >= 150 and area / float(cw * ch) >= 0.4 and max(cw, ch) <= 0.08 * max(h, w)
+        if touches or solid:
+            keep[i] = False
+    out = keep[lab]
+    return (out * 255).astype(np.uint8) if out.any() else mask
+
+
 def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: float | None = None,
-                  rotation_deg: float | None = None) -> Alignment:
-    """Best-fit similarity from the pattern (mm) to the ink mask (page px). See the module docstring."""
+                  rotation_deg: float | None = None, search: bool = False) -> Alignment:
+    """Best-fit similarity from the pattern (mm) to the ink mask (page px). See the module docstring.
+
+    ``search``: do not trust ``px_per_mm`` / ``rotation_deg`` (a draft can be wrong). Clean the mask of binding
+    and punched holes, then scan all 4 right-angle rotations and a range of scales (the part fills 30-98 % of the
+    page) over every translation by correlating the outline with the ink distance map, and refine the best few
+    together with the draft's guess. Mirroring is never tried: a mirror image of a part is not what was drawn.
+    """
+    if search:
+        ink_mask = clean_ink(ink_mask)
     h, w = ink_mask.shape[:2]
     dt = cv2.distanceTransform((ink_mask == 0).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32)
     pts = np.vstack([_densify(c, 1.5) for c in pattern_polylines(pattern)["cut"]])
@@ -452,12 +479,14 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
             for c_px in (ink_c, ink_box_c):
                 p0 = start_for(Alignment(s, th, 0, 0), c_px)
                 cands.append((cost(p0, 80.0), p0))
+    if search:
+        cands += _coarse_candidates(pattern, dt, h, w, ext, cost)
     cands.sort(key=lambda t: t[0])
     best = None
     seen: set[tuple] = set()
     n_runs = 0
     for _, p0 in cands:
-        if n_runs >= 6:
+        if n_runs >= (8 if search else 6):
             break
         key = (round(p0[1] / (math.pi / 8)), round(math.log(p0[0]) / 0.2), round(p0[2] / 60), round(p0[3] / 60))
         if key in seen:
@@ -479,6 +508,37 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
     a.residual_px = float(np.median(d))
     a.inlier_frac = float(np.mean(d < 2 * stroke))
     return a
+
+
+def _coarse_candidates(pattern: FlatPattern, dt: np.ndarray, h: int, w: int, ext: np.ndarray, cost,
+                       keep: int = 16) -> list[tuple[float, list[float]]]:
+    """Exhaustive start points: 4 rotations x geometric scales x all translations (template correlation)."""
+    dtc = np.minimum(dt, 30.0).astype(np.float32)
+    polys = pattern_polylines(pattern)["cut"]
+    ext_max = float(max(ext))
+    lo, hi = 0.3 * min(h, w), 0.98 * max(h, w)
+    out: list[tuple[float, float, list[float]]] = []
+    for k in range(4):
+        th = k * math.pi / 2
+        for s in np.geomspace(lo / ext_max, hi / ext_max, 14):
+            a0 = Alignment(float(s), th, 0.0, 0.0)
+            tp = [a0.apply(p) for p in polys]
+            allp = np.vstack(tp)
+            mn = allp.min(axis=0)
+            tw, tho = (int(math.ceil(v)) + 3 for v in (allp.max(axis=0) - mn))
+            if tw >= w or tho >= h:
+                continue
+            tpl = np.zeros((tho, tw), np.uint8)
+            for p in tp:
+                cv2.polylines(tpl, [np.round(p - mn + 1).astype(np.int32)], False, 1, 1)
+            n = float(tpl.sum())
+            if n < 10:
+                continue
+            res = cv2.matchTemplate(dtc, tpl.astype(np.float32), cv2.TM_CCORR) / n
+            _, _, (x0, y0), _ = cv2.minMaxLoc(-res)  # location of the smallest mean distance
+            out.append((float(res[y0, x0]), 0.0, [float(s), th, x0 + mn[0] * -1 + 1.0, y0 + mn[1] * -1 + 1.0]))
+    out.sort(key=lambda t: t[0])
+    return [(cost(p0, 80.0), p0) for _, _, p0 in out[:keep]]
 
 
 def _simplex(x: np.ndarray) -> np.ndarray:
@@ -515,10 +575,10 @@ def _write_jpg(path: Path, img: np.ndarray) -> None:
 
 
 def write_overlay(photo: Path, pattern: FlatPattern, out: Path, label: str, *, px_per_mm: float | None = None,
-                  rotation_deg: float | None = None) -> Alignment:
+                  rotation_deg: float | None = None, search: bool = False) -> Alignment:
     """Rectify the photo, fit the pattern onto it and write the overlay JPEG. Returns the alignment."""
     pre = preprocess(_read_image(photo))
-    a = fit_alignment(pattern, pre.mask, px_per_mm=px_per_mm, rotation_deg=rotation_deg)
+    a = fit_alignment(pattern, pre.mask, px_per_mm=px_per_mm, rotation_deg=rotation_deg, search=search)
     _write_jpg(out, draw_overlay(pre.page, pattern, a, label))
     return a
 
@@ -701,7 +761,7 @@ def validate_entry(root: str | Path, entry: Entry, *, write_overlays: bool = Tru
         try:
             rep.alignment = write_overlay(photo, pattern, root / entry.id / "truth_overlay.jpg",
                                           f"TRUTH ({entry.id})", px_per_mm=meta.get("px_per_mm"),
-                                          rotation_deg=meta.get("rotation_deg"))
+                                          rotation_deg=meta.get("rotation_deg"), search=bool(entry.brief))
             break
         except PaperNotFound as e:
             rep.warnings.append(f"{name}: page not found, no overlay from this photo ({e})")

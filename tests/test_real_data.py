@@ -407,3 +407,33 @@ def test_add_brief_unknown_card(root, tmp_path):
     with pytest.raises(rd.RealDataError, match="not found"):
         rd.add_sketch(root, [tmp_path / "in" / "p.jpg"], "s003", brief="b999", briefs_dir=tmp_path / "nowhere")
     assert not (root / "s003").exists()
+
+
+def test_clean_ink_drops_border_components_and_solid_blobs():
+    m = np.zeros((400, 500), np.uint8)
+    m[:, 0:20] = 255  # spiral binding along the left border
+    cv2.circle(m, (60, 200), 12, 255, -1)  # punched hole
+    cv2.rectangle(m, (150, 100), (400, 300), 255, 2)  # the drawing
+    out = rd.clean_ink(m)
+    assert out[200, 5] == 0 and out[200, 60] == 0 and out[100, 200] == 255
+
+
+def test_search_alignment_survives_wrong_draft_guess_and_binding(tmp_path):
+    """With a card the fit must not rely on the draft: 90 degrees off and a scale 30 % off still aligns."""
+    pattern, _ = rd.brief_pattern(4)
+    rng = np.random.default_rng([4, 9])
+    info = make_render_info(pattern, 4.0, margin_mm=25.0)
+    sketch, _ = sketchify(pattern, info, rng)
+    photo, _, _ = photograph(sketch, rng)
+    cv2.imwrite(str(tmp_path / "p.jpg"), photo)
+    from sketch2cad.preprocess import preprocess
+
+    pre = preprocess(photo)
+    mask = pre.mask.copy()
+    mask[:, :25] = 255  # a spiral-binding strip on the left edge
+    good = rd.fit_alignment(pattern, pre.mask, search=True)
+    ppm = good.scale
+    bad = rd.fit_alignment(pattern, mask, px_per_mm=ppm * 1.3, rotation_deg=90.0, search=True)
+    for a in (good, bad):
+        assert a.inlier_frac >= 0.8 and a.residual_mm < 2.0, (a.inlier_frac, a.residual_mm)
+    assert abs(bad.scale / ppm - 1) < 0.08
