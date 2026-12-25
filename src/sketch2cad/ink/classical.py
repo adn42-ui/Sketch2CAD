@@ -124,12 +124,8 @@ def sealed_inner_region(comp: np.ndarray, w: float) -> np.ndarray | None:
     return inner_region(sealed)
 
 
-def opening_is_square(comp: np.ndarray | None, w: float | None = None) -> bool | None:
-    """Does the paper enclosed by the closed ink component have square (not round) ends? None (no verdict)
-    if there is no such paper or it is too small to tell. Used to keep rectangular cutouts out of holes and slots."""
-    if comp is None:
-        return None
-    inner = inner_region(comp) if w is None else sealed_inner_region(comp, w)
+def region_is_square(inner: np.ndarray | None) -> bool | None:
+    """Does a paper region (pixel coordinates) have square rather than round ends? None: no verdict."""
     ratios = None if inner is None else inner_end_ratios(inner)
     if ratios is None or ratios[0] < MIN_INNER_SIDE:
         return None
@@ -137,6 +133,14 @@ def opening_is_square(comp: np.ndarray | None, w: float | None = None) -> bool |
     if full >= FINE_INNER_SIDE:
         return r_fine > SQUARE_RATIO_FINE or r_coarse > SQUARE_RATIO_COARSE
     return r_coarse > SQUARE_RATIO_SMALL
+
+
+def opening_is_square(comp: np.ndarray | None, w: float | None = None) -> bool | None:
+    """Does the paper enclosed by the closed ink component have square (not round) ends? None (no verdict)
+    if there is no such paper or it is too small to tell. Used to keep rectangular cutouts out of holes and slots."""
+    if comp is None:
+        return None
+    return region_is_square(inner_region(comp) if w is None else sealed_inner_region(comp, w))
 
 
 def ring_radius(comp: np.ndarray, fit_r: float, w: float) -> float:
@@ -232,6 +236,94 @@ def _try_slot(pts: np.ndarray, w: float, size: float, comp: np.ndarray | None = 
         # (A stroke that thick relative to the end radius hides the ends' shape: no verdict.)
         return None  # straight ends: a rectangular cutout, left to the line/arc path
     return Slot((float(cx), float(cy)), float(length), float(width), math.degrees(a) % 180.0)
+
+
+#: Pen skips of up to this many stroke widths are closed when looking for the paper a ring of ink encloses.
+ENCLOSED_SEAL_W = 3.0
+#: A ring-shaped paper region counts as a hole if a circle fits its edge this well (rms, fraction of the radius, plus
+#: a third of a stroke width) and its minimum-area rectangle is at most this elongated.
+ENCLOSED_ROUND_RMS = 0.08
+ENCLOSED_MAX_ELONGATION = 1.3
+#: A round region fills pi/4 = 0.79 of its minimum-area rectangle, a (rounded) square or rectangle 0.9 or more.
+ENCLOSED_MAX_FILL = 0.87
+#: At least this fraction of the pixels around the region must be ink (a U-shaped notch closed by a nearby dash
+#: is not a ring).
+ENCLOSED_MIN_RING = 0.85
+
+
+def enclosed_round_holes(solid: np.ndarray, w: float, size: float) -> list[Circle]:
+    """Holes whose ring of ink merged with other ink (a ring that touches the outline, a bend dash or another
+    feature fails the component tests of ``_try_hole``) found through the paper they enclose.
+
+    The paper regions of the ink picture that are completely enclosed (first as they are, then with pen skips of
+    up to ``ENCLOSED_SEAL_W`` stroke widths closed) and round are holes. The size comes from the region's area plus half the ring's measured
+    thickness (median over the directions in which the ring stands free of other ink), the same
+    mean-of-inner-and-outer-radius model as ``ring_radius``. The ring's ink is removed from ``solid`` in place
+    (a band around the circle: a line that touches the ring loses only the stretch inside it).
+    """
+    if not solid.any():
+        return []
+    found = _enclosed_pass(solid, solid, w, size)
+    k = int(round(ENCLOSED_SEAL_W * w)) | 1
+    sealed = cv2.morphologyEx(solid, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    return found + _enclosed_pass(solid, sealed, w, size)
+
+
+def _enclosed_pass(solid: np.ndarray, closed: np.ndarray, w: float, size: float) -> list[Circle]:
+    """One pass of ``enclosed_round_holes``: the enclosed paper regions of the ink picture ``closed``."""
+    pad = np.pad((closed > 0).astype(np.uint8), 1)
+    n, lab, stats, cent = cv2.connectedComponentsWithStats(1 - pad, connectivity=4)
+    found: list[Circle] = []
+    for c in range(1, n):
+        x, y, bw, bh, area = stats[c]
+        if x == 0 or y == 0 or x + bw == pad.shape[1] or y + bh == pad.shape[0]:
+            continue
+        r_eq = math.sqrt(area / math.pi)
+        if r_eq < 0.5 * MIN_INNER_SIDE or 2 * r_eq + 2 * w > 0.3 * size:
+            continue
+        reg = (lab == c).astype(np.uint8)
+        cnts, _ = cv2.findContours(reg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cnts:
+            continue
+        cnt = max(cnts, key=len)[:, 0, :].astype(np.float64)
+        if len(cnt) < 12:
+            continue
+        cx, cy, rf, rms = fit_circle(cnt)
+        if rms > ENCLOSED_ROUND_RMS * rf + 0.35 * w or abs(rf - r_eq) > 0.1 * r_eq + 1.0:
+            continue
+        (_, _), (rw, rh), _ = cv2.minAreaRect(cnt.astype(np.float32))
+        if max(rw, rh) / max(min(rw, rh), 1e-6) > ENCLOSED_MAX_ELONGATION or area / max(rw * rh, 1e-6) > ENCLOSED_MAX_FILL:
+            continue
+        around = cv2.dilate(reg, np.ones((3, 3), np.uint8)) > reg
+        ring_ink = float((np.pad(solid, 1)[around] > 0).mean())
+        if ring_ink < ENCLOSED_MIN_RING:
+            continue
+        ys, xs = np.nonzero(reg)
+        if region_is_square(np.column_stack([xs, ys]).astype(np.float64) - 1.0):
+            continue
+        # ring thickness: ink run along rays from the centre, over the directions where it stands free
+        ccx, ccy = float(cent[c][0]) - 1.0, float(cent[c][1]) - 1.0
+        runs = []
+        for a in np.linspace(0, 2 * math.pi, 48, endpoint=False):
+            rr = np.arange(max(r_eq - 2.0, 0.0), r_eq + 3.0 * w, 0.5)
+            px = np.clip(np.rint(ccx + rr * math.cos(a)).astype(int), 0, solid.shape[1] - 1)
+            py = np.clip(np.rint(ccy + rr * math.sin(a)).astype(int), 0, solid.shape[0] - 1)
+            ink = solid[py, px] > 0
+            if not ink.any():
+                continue
+            first = int(np.argmax(ink))
+            rest = ~ink[first:]
+            last = first + (int(np.argmax(rest)) if rest.any() else len(rest))
+            if last < len(ink) - 1 and last > first:  # the run ended (it did not run on into other ink)
+                runs.append((last - first) * 0.5)
+        thick = float(np.median(runs)) if len(runs) >= 12 and 0.3 * w <= float(np.median(runs)) <= 2.2 * w else w
+        r = r_eq + thick / 2.0
+        found.append(Circle((ccx, ccy), r))
+        yy, xx = np.ogrid[:solid.shape[0], :solid.shape[1]]
+        d2 = (xx - ccx) ** 2 + (yy - ccy) ** 2
+        band = (d2 >= max(r_eq - 1.5, 0.0) ** 2) & (d2 <= (r_eq + 1.25 * thick + 1.5) ** 2)
+        solid[band] = 0
+    return found
 
 
 def _dash_segment(pts: np.ndarray, w: float, size: float) -> Segment | None:
@@ -358,6 +450,7 @@ def classify_ink(binary: np.ndarray, w: float, size: float) -> InkRouting:
             else:
                 continue
             solid_mask[region] = 0
+    out.holes += enclosed_round_holes(solid_mask, w, size)
     out.solid_mask = solid_mask
     return out
 

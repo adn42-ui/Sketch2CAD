@@ -96,3 +96,7 @@ rect cutout read as hole 14 -> 4; hole size wrong 10 -> 14 (worse on these seeds
 outline 6 -> 9; dashed bend read as cut 5 -> 5; missed hole 3 -> 4; preprocess 3 -> 3; chamfer reported as
 arc (baseline table in docs/failure_analysis_varied.md did not list it) -> 2; after: missed arc 7, spurious arc 3, arc wrong radius 3 (not in the baseline's top list); metric artefact (sub-drawable corner, untouched) 51 -> 51.
 Detection-stage failures after: 108 of 200; fully correct 19 -> 38.
+
+## Addendum: corners and holes round (see docs/corners_holes.md)
+Holes whose ring merged with other ink are now found through the enclosed round paper region (default on); small-fillet recovery is
+opt-in (`detect(corner_fillets=True)`). All numbers synthetic.

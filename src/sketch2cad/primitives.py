@@ -819,6 +819,124 @@ def refit_corner_arcs(lines: list[Segment], arcs: list[ArcSegment], ink: np.ndar
     return lines, out
 
 
+#: Largest fillet radius (stroke widths) looked for among corners whose two lines stop short of each other.
+CORNER_FILLET_MAX_W = 9.0
+#: Smallest fillet radius / chamfer leg (stroke widths) recovered at a gap between two lines. A thick pen smears a
+#: sub-drawable chamfer (leg of 1.3 to 1.8 stroke widths) into a rounded corner that the tangent fit reads as a fillet of
+#: 2.1 to 2.7 stroke widths (tuning seed 1000: all 8 such features were sub-drawable chamfers or fillets); genuine ones
+#: were 3.2 and above, so the recovery is limited to those.
+CORNER_FILLET_MIN_W = 3.0
+CORNER_CHAMFER_MIN_W = 2.5
+#: Ink on the proposed corner arc must reach this fraction of the half stroke width (mean distance-transform
+#: value along the arc's middle part), and the sharp corner itself must be mostly bare paper.
+CORNER_FILLET_INK = 0.6
+CORNER_FILLET_SHARP_MAX = 0.35
+
+
+def recover_corner_fillets(lines: list[Segment], arcs: list[ArcSegment], ink: np.ndarray, w: float,
+                           size: float) -> tuple[list[Segment], list[ArcSegment]]:
+    """Fillets (and straight cuts) at corners where two detected lines stop short of each other.
+
+    ``find_arcs`` wants an arc to bulge 1.5 stroke widths from its chord, so a quarter-circle fillet needs a
+    radius of about 5 stroke widths to be found at all: smaller drawable fillets (2 to 5 stroke widths) leave two
+    lines with a gap at the corner, which then become a sharp corner. Here the two line ends are paired, the lines
+    are intersected at ``P`` and the circle tangent to both lines is fitted to the ink as in ``refit_corner_arcs``.
+    A fillet is added only if the ink really follows the arc (mean distance-transform value along it of at least
+    ``CORNER_FILLET_INK`` times the half stroke width), the sharp corner point ``P`` itself is paper, the radius is
+    drawable (``DRAWABLE_RADIUS_FACTOR`` stroke widths) and the line ends lie near the tangent points. If a
+    straight cut follows the ink clearly better than the arc, a chamfer is added instead (as in ``refit_corner_arcs``).
+    Corners that already have an arc, and corners where the lines meet, are left alone.
+    """
+    lines = list(lines)
+    arcs = list(arcs)
+    if len(lines) < 2:
+        return lines, arcs
+    dt = cv2.distanceTransform((ink > 0).astype(np.uint8), cv2.DIST_L2, 5)
+    h_, w_ = dt.shape
+    arc_ends = [np.array(a.point_at(e)) for a in arcs for e in (a.start_deg, a.end_deg)]
+    arc_reach = [a.radius + 2.0 * w for a in arcs for _ in (0, 1)]
+
+    def owned(q) -> bool:
+        return any(np.linalg.norm(q - e) <= r for e, r in zip(arc_ends, arc_reach))
+
+    ends = []  # (line index, which end, end point, far point)
+    for li, ln in enumerate(lines):
+        if ln.length < 2.0 * w:
+            continue
+        for which in (0, 1):
+            near = np.array(ln.p0 if which == 0 else ln.p1, float)
+            far = np.array(ln.p1 if which == 0 else ln.p0, float)
+            if not owned(near):
+                ends.append((li, which, near, far))
+    cands = []
+    for a in range(len(ends)):
+        for b in range(a + 1, len(ends)):
+            la, wa, na, fa = ends[a]
+            lb, wb, nb, fb = ends[b]
+            if la == lb:
+                continue
+            P = _line_intersection(lines[la], lines[lb])
+            if P is None:
+                continue
+            ua = (na - fa) / max(np.linalg.norm(na - fa), 1e-9)  # far -> near: points towards the corner
+            ub = (nb - fb) / max(np.linalg.norm(nb - fb), 1e-9)
+            sa, sb = float((P - na) @ ua), float((P - nb) @ ub)  # gap from each end to the corner (+: P is beyond)
+            if sa < 0.5 * w or sb < 0.5 * w:
+                continue  # the lines meet or cross: a sharp corner, not a gap
+            theta = math.degrees(math.acos(float(np.clip((-ua) @ (-ub), -1, 1))))
+            if not 35.0 <= theta <= 150.0:
+                continue
+            tan_half = math.tan(math.radians(theta) / 2)
+            if max(sa, sb) > CORNER_FILLET_MAX_W * w / tan_half + 1.5 * w:
+                continue
+            cands.append((sa + sb, a, b, P, theta))
+    cands.sort(key=lambda c: c[0])
+    used: set[int] = set()
+    for _, a, b, P, theta in cands:
+        if a in used or b in used:
+            continue
+        la, wa, na, fa = ends[a]
+        lb, wb, nb, fb = ends[b]
+        d1 = (fa - P) / max(np.linalg.norm(fa - P), 1e-9)  # from the corner along each line
+        d2 = (fb - P) / max(np.linalg.norm(fb - P), 1e-9)
+        half = math.radians(theta) / 2
+        r_geom = 0.9 * min(np.linalg.norm(fa - P), np.linalg.norm(fb - P)) * math.tan(half)
+        r_max = min(CORNER_FILLET_MAX_W * w, r_geom)
+        if r_max < CORNER_FILLET_MIN_W * w:
+            continue
+        r, score = fit_tangent_fillet(dt, P, d1, d2, r_max, tol=0.06 * w, return_score=True)
+        x, y = int(np.clip(round(P[0]), 0, w_ - 1)), int(np.clip(round(P[1]), 0, h_ - 1))
+        if dt[y, x] > CORNER_FILLET_SHARP_MAX * score:
+            continue  # ink at the sharp corner: the corner is sharp (or part of something else)
+        far_ok = 0.9 * min(np.linalg.norm(fa - P), np.linalg.norm(fb - P))
+        s_ch, ch_score = fit_chamfer(dt, P, d1, d2, min(far_ok, CORNER_FILLET_MAX_W * w))
+        chamfer = ch_score > score + CHAMFER_MARGIN * w and s_ch * np.linalg.norm(d1 - d2) >= 2.5 * w
+        if chamfer:
+            if s_ch < CORNER_CHAMFER_MIN_W * w or ch_score < CORNER_FILLET_INK * 0.5 * w:
+                continue  # a straight cut fits best but is too small (or too faintly inked) to be a drawn chamfer
+            A, B = P + d1 * s_ch, P + d2 * s_ch
+            ta, tb = float(np.linalg.norm(na - A)), float(np.linalg.norm(nb - B))
+            new_a, new_b = A, B
+        else:
+            if r < CORNER_FILLET_MIN_W * w or score < CORNER_FILLET_INK * 0.5 * w:
+                continue
+            centre, T1, T2, a0, a1 = _corner_geometry(P, d1, d2, r)
+            ta, tb = float(np.linalg.norm(na - T1)), float(np.linalg.norm(nb - T2))
+            new_a, new_b = T1, T2
+        if max(ta, tb) > 2.5 * w + 0.35 * (s_ch if chamfer else r):
+            continue  # the line ends are not where this corner's tangent points are
+        used.update((a, b))
+        for li, which, pt in ((la, wa, new_a), (lb, wb, new_b)):
+            ln = lines[li]
+            q = (float(pt[0]), float(pt[1]))
+            lines[li] = Segment(q, ln.p1) if which == 0 else Segment(ln.p0, q)
+        if chamfer:
+            lines.append(Segment((float(A[0]), float(A[1])), (float(B[0]), float(B[1]))))
+        else:
+            arcs.append(ArcSegment((float(centre[0]), float(centre[1])), float(r), float(a0), float(a1)))
+    return lines, arcs
+
+
 # --------------------------------------------------------------------------- #
 # Short edges: skeleton paths that bridge the ends of found segments
 # --------------------------------------------------------------------------- #
