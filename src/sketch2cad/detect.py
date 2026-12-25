@@ -73,7 +73,7 @@ class Detections:
     ink_classes: InkClasses | None = None
 
 
-def detect(mask: np.ndarray, seed: int = 0, separate: bool = False) -> Detections:
+def detect(mask: np.ndarray, seed: int = 0, separate: bool = False, corner_fillets: bool = False) -> Detections:
     """Detect holes, slots, bend lines and cut lines in an ink mask (255 = ink).
 
     With ``separate=True`` (experimental, off by default: WP8 has not met its acceptance targets and
@@ -82,6 +82,10 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = False) -> Detection
     taken out of the ink (``ink.classical.separate_annotations``) and only the part ink is analysed;
     ``Detections.text_boxes`` and ``ink_classes`` report what was taken out. A drawing without
     annotations goes through unchanged.
+
+    ``corner_fillets=True`` (opt-in, off by default; docs/corners_holes.md) also looks for small fillets and chamfers
+    (3 stroke widths and up) at gaps between two lines. On development seeds it gained a little on the photo
+    chain without annotations but lowered the outline topology rate on rectangles, so it is not the default.
     """
     binary = (mask > 0).astype(np.uint8)
     out = Detections()
@@ -139,7 +143,8 @@ def detect(mask: np.ndarray, seed: int = 0, separate: bool = False) -> Detection
         # (robust for thick strokes); fillets too small to draw become sharp corners.
         out.cut_lines, out.arcs = refit_corner_arcs(out.cut_lines, out.arcs, binary, w, size)
     # Small fillets (and chamfers) that the free arc search cannot see leave a gap between two lines.
-    out.cut_lines, out.arcs = recover_corner_fillets(out.cut_lines, out.arcs, binary, w, size)
+    if corner_fillets:
+        out.cut_lines, out.arcs = recover_corner_fillets(out.cut_lines, out.arcs, binary, w, size)
     if out.arcs:
         out.cut_lines, out.arcs = snap_lines_to_arcs(out.cut_lines, out.arcs, w)
     # Bend lines run edge to edge: stretch each to the outline it crosses.

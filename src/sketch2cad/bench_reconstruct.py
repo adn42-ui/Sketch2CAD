@@ -55,7 +55,7 @@ from scipy.spatial import cKDTree
 from .bench_detect import PageFrame, ground_truth_in_page
 from .camera import photograph
 from .detect import Detections, detect
-from .geometry import Arc, FlatPattern, Line, Loop
+from .geometry import Arc, FlatPattern, Line, Loop, Point
 from .preprocess import PaperNotFound, preprocess
 from .primitives import ArcSegment, Segment
 from .reconstruct import ReconstructOptions, reconstruct
@@ -296,6 +296,17 @@ def score_patterns(gt: FlatPattern, got: FlatPattern, stroke_px: float, ppm: flo
     row["fully_correct_legacy"] = counts_ok and row["height_err"] <= POS_TOL and positions_ok
     row["fully_correct"] = (counts_ok and cutouts_ok and row["topology_ok"] and row["hausdorff"] <= POS_TOL
                             and positions_ok)
+    # EXTRA column (option B, never replaces the headline): same test, but the outline is compared with the ground
+    # truth whose sub-drawable corner features are made sharp (as the topology test already does).
+    try:
+        pts = Loop([Line(Point(float(it[1][0]), float(it[1][1])), Point(float(it[2][0]), float(it[2][1])))
+                    if it[0] == "line" else it[1] for it in gsharp]).ordered_points(arc_samples=64, tol=1e-2)
+        spoly = np.array([[q.x, q.y] for q in pts])
+        row["hausdorff_sharpened"] = outline_hausdorff(spoly, qpoly)
+    except ValueError:
+        row["hausdorff_sharpened"] = row["hausdorff"]
+    row["fully_correct_sharpened"] = (counts_ok and cutouts_ok and row["topology_ok"]
+                                      and row["hausdorff_sharpened"] <= POS_TOL and positions_ok)
     return row
 
 
@@ -503,6 +514,8 @@ def summarise(rows: list[dict]) -> str:
                    f"(topology right, outline + positions within {POS_TOL:g} mm, diameters exact, all counts right)")
         out.append(f"{'fully correct (legacy)':<22} {100 * np.mean([r['fully_correct_legacy'] for r in ok]):.1f}% of drawings "
                    f"(old definition: counts right, height within {POS_TOL:g} mm, positions, diameters)")
+        out.append(f"{'fully correct (B, extra)':<22} {100 * np.mean([r['fully_correct_sharpened'] for r in ok]):.1f}% of drawings "
+                   f"(EXTRA, not the headline: outline tested against the ground truth with sub-drawable corners made sharp)")
     return "\n".join(out)
 
 
