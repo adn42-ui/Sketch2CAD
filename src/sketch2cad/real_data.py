@@ -12,6 +12,8 @@ Layout (everything under ``data/real/`` is git-ignored: the photos are private):
 Commands::
 
     python -m sketch2cad.real_data add photo1.jpg photo2.jpg --id s001 --width-mm 200 --height-mm 120
+    python -m sketch2cad.real_data brief --n 30 --out data/real/briefs
+    python -m sketch2cad.real_data add photo.jpg --id s001 --brief b007
     python -m sketch2cad.real_data validate [ID]
     python -m sketch2cad.real_data list
     python -m sketch2cad.real_data stats
@@ -33,6 +35,7 @@ For the loader used by benchmarks see ``load_index`` and ``load_truth``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -55,7 +58,8 @@ from .reconstruct import ReconstructOptions
 
 DEFAULT_ROOT = Path("data/real")
 INDEX_NAME = "index.json"
-STATUSES = ("draft", "labelled", "verified")
+STATUSES = ("draft", "labelled", "verified", "mismatch")  # "mismatch": drawn differently from its brief card
+SPLITS = ("dev", "test")
 PENS = ("pencil", "pen", "marker", "other")
 PAPERS = ("plain", "graph", "lined", "other")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -85,11 +89,15 @@ class Entry:
     notes: str = ""
     status: str = "draft"  # one of STATUSES
     drawn_by: str | None = None  # free text, optional
+    brief: str | None = None  # id of the printed card this was drawn from (e.g. "b007"), if any
+    split: str = "dev"  # "dev" (tune and look freely) or "test" (final test only); fixed at registration
 
     def to_dict(self) -> dict:
         d = asdict(self)
         if d["drawn_by"] is None:
             del d["drawn_by"]
+        if d["brief"] is None:
+            del d["brief"]
         return d
 
     @property
@@ -114,7 +122,7 @@ def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
             problems.append(f"{name}: missing field '{key}'")
         elif (isinstance(d[key], bool) and typ is not bool) or not isinstance(d[key], typ):
             problems.append(f"{name}: '{key}' must be {_type_name(typ)}, got {type(d[key]).__name__}")
-    extra = set(d) - set(_REQUIRED) - {"drawn_by"}
+    extra = set(d) - set(_REQUIRED) - {"drawn_by", "brief", "split"}
     if extra:
         problems.append(f"{name}: unknown field(s) {sorted(extra)}")
     if problems:
@@ -133,7 +141,21 @@ def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
         problems.append(f"{name}: status must be one of {list(STATUSES)}, got {d['status']!r}")
     if "drawn_by" in d and d["drawn_by"] is not None and not isinstance(d["drawn_by"], str):
         problems.append(f"{name}: 'drawn_by' must be text or null")
+    if "brief" in d and d["brief"] is not None and not (isinstance(d["brief"], str) and d["brief"]):
+        problems.append(f"{name}: 'brief' must be a card id like 'b007' or null")
+    if "split" in d and d["split"] not in SPLITS:
+        problems.append(f"{name}: split must be one of {list(SPLITS)}, got {d['split']!r}")
     return problems
+
+
+def assign_split(sketch_id: str) -> str:
+    """Deterministic dev/test split from the id alone: about 1 in 3 sketches is "test".
+
+    Decided when a sketch is registered and then stored in index.json, so it never changes. Entries of an
+    older index without the field get the value this function gives (the same one they would have got).
+    """
+    h = int.from_bytes(hashlib.sha256(sketch_id.encode("utf-8")).digest()[:4], "big")
+    return "test" if h % 3 == 0 else "dev"
 
 
 def _type_name(typ) -> str:
@@ -148,19 +170,37 @@ def entry_from_dict(d: dict) -> Entry:
         raise RealDataError("; ".join(problems))
     return Entry(id=d["id"], photos=list(d["photos"]), truth=d["truth"], thickness=float(d["thickness"]),
                  pen=d["pen"], paper=d["paper"], has_dimensions=d["has_dimensions"], notes=d["notes"],
-                 status=d["status"], drawn_by=d.get("drawn_by"))
+                 status=d["status"], drawn_by=d.get("drawn_by"), brief=d.get("brief"),
+                 split=d.get("split") or assign_split(d["id"]))
 
 
 def index_path(root: str | Path = DEFAULT_ROOT) -> Path:
     return Path(root) / INDEX_NAME
 
 
-def load_index(root: str | Path = DEFAULT_ROOT, *, check_files: bool = False) -> list[Entry]:
+def check_real_split(split: str | None, final_test: bool) -> None:
+    """Refuse the real "test" split unless a final test was explicitly requested (like ``evalset.check_seed``)."""
+    if split not in (None, *SPLITS):
+        raise RealDataError(f"split must be one of {list(SPLITS)} (or None for every entry), got {split!r}")
+    if split == "test" and not final_test:
+        raise RealDataError("the real 'test' split is for the final test only (milestones, logged in "
+                            "docs/EVALUATION_LOG.md): pass final_test=True / --final-test. For tuning use split='dev'.")
+    if final_test and split != "test":
+        raise RealDataError("final_test is only meaningful with split='test'")
+
+
+def load_index(root: str | Path = DEFAULT_ROOT, *, check_files: bool = False, split: str | None = None,
+               final_test: bool = False) -> list[Entry]:
     """Read and validate ``<root>/index.json``. A missing index is an empty list.
+
+    ``split`` keeps only "dev" or "test" entries; None returns all (for bookkeeping such as ``list`` and
+    ``validate``; anything that tunes or scores must pass split="dev"). split="test" is refused unless
+    ``final_test=True``.
 
     All problems found are reported together in one ``RealDataError``. With ``check_files`` the photos
     must exist, and the truth file must exist for labelled / verified entries.
     """
+    check_real_split(split, final_test)
     path = index_path(root)
     if not path.exists():
         return []
@@ -181,6 +221,8 @@ def load_index(root: str | Path = DEFAULT_ROOT, *, check_files: bool = False) ->
     if problems:
         raise RealDataError(f"{path} has problems:\n  " + "\n  ".join(problems))
     entries = [entry_from_dict(d) for d in raw]
+    if split is not None:
+        entries = [e for e in entries if e.split == split]
     if check_files:
         for e in entries:
             for p in e.photos:
@@ -486,14 +528,39 @@ def write_overlay(photo: Path, pattern: FlatPattern, out: Path, label: str, *, p
 # --------------------------------------------------------------------------- #
 
 DRAFT_META = "draft_meta.json"
+BRIEFS_DIR = "briefs"  # under the data root
+# A card-drawn sketch is "labelled" only if the outline lines up with the drawing: at least this share of it
+# lies on ink and its median gap to the ink is small. Measured on synthetic photos: the right card gives 0.84-1.0 on
+# ink with a gap of 0.0 mm; a wrong card gives 0.44-0.64 and a gap of 6-7 mm (hand drawings will be looser; adjust
+# these if good drawings get "mismatch").
+BRIEF_MIN_ON_INK = 0.6
+BRIEF_MIN_GAP_MM = 3.0
+BRIEF_GAP_FRAC = 0.03  # of the part's longer side
 
 
 def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, width_mm: float | None = None,
                height_mm: float | None = None, thickness: float = 1.0, pen: str = "pen", paper: str = "plain",
                has_dimensions: bool = True, notes: str = "", drawn_by: str | None = None,
-               log=print) -> Entry:
-    """Copy photos into ``<root>/<id>/``, make a draft DXF from the first readable one and index the sketch."""
+               brief: str | None = None, briefs_dir: str | Path | None = None, log=print) -> Entry:
+    """Copy photos into ``<root>/<id>/``, make a draft DXF from the first readable one and index the sketch.
+
+    With ``brief`` ("b007"): the sketch was drawn from that printed card (see ``make_briefs``), so its
+    ``truth.dxf`` is copied in from the card, thickness / size / dimensions come from the card, and the truth
+    is validated against the photo straight away (status "labelled" if it lines up, else "mismatch").
+    """
     root = Path(root)
+    bdir = None
+    if brief:
+        bdir = Path(briefs_dir) if briefs_dir else root / BRIEFS_DIR
+        bdir = bdir / brief
+        if not _ID_RE.match(brief) or not (bdir / "truth.dxf").is_file() or not (bdir / "brief.json").is_file():
+            raise RealDataError(f"brief '{brief}' not found in {bdir.parent} (make cards with: brief --n 30)")
+        info = json.loads((bdir / "brief.json").read_text(encoding="utf-8"))
+        thickness = float(info["thickness"])
+        has_dimensions = bool(info["has_dimensions"])
+        width_mm = width_mm or float(info["width_mm"])
+        height_mm = height_mm or float(info["height_mm"])
+        notes = notes or f"drawn from card {brief}"
     entries = load_index(root)
     if any(e.id == sketch_id for e in entries):
         raise RealDataError(f"id '{sketch_id}' is already in the index; pick another id")
@@ -502,6 +569,9 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
            "has_dimensions": has_dimensions, "notes": notes, "status": "draft"}
     if drawn_by:
         new["drawn_by"] = drawn_by
+    if brief:
+        new["brief"] = brief
+    new["split"] = assign_split(sketch_id)
     problems = validate_entry_dict(new)
     if not photos:
         problems.append("give at least one photo")
@@ -551,6 +621,8 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
                     log(f"warning: {w}")
                 made = True
                 break
+        if bdir is not None:
+            shutil.copyfile(bdir / "truth.dxf", folder / "truth.dxf")
         if not made:
             log("No draft DXF could be made. The photos are saved: either retake the photo (see docs/real_data.md) or "
                 f"draw {entry.truth} from scratch in your CAD program using the layers CUT / BEND_UP / BEND_DOWN / BEND_NOTES.")
@@ -558,6 +630,18 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
         shutil.rmtree(folder, ignore_errors=True)
         raise
     save_index(entries + [entry], root)
+    if bdir is not None:
+        rep = validate_ids(root, [sketch_id])[0]
+        for line in _fmt_report(rep).splitlines():
+            log(line)
+        entry = next(e for e in load_index(root) if e.id == sketch_id)
+        if entry.status == "mismatch":
+            log(f"The drawing does not line up with card {brief} (see truth_overlay.jpg). You probably drew it "
+                f"differently from the card: correct {root / sketch_id / 'truth.dxf'} as in docs/real_data.md "
+                f"step 2 (or retake the photo), then run: validate {sketch_id}")
+        elif entry.status == "draft":
+            log("The page could not be read in the photos, so the truth could not be checked: retake the photo "
+                f"(docs/real_data.md section 2), then run: validate {sketch_id}")
     return entry
 
 
@@ -636,6 +720,15 @@ def validate_entry(root: str | Path, entry: Entry, *, write_overlays: bool = Tru
     return rep
 
 
+def _brief_fit_ok(rep: ValidationReport) -> bool:
+    """A card-drawn sketch lines up with its card's truth: most of the outline on ink and a small median gap."""
+    a = rep.alignment
+    if a is None:
+        return False
+    size = max(rep.info.get("width_mm", 0.0), rep.info.get("height_mm", 0.0))
+    return a.inlier_frac >= BRIEF_MIN_ON_INK and a.residual_mm <= max(BRIEF_MIN_GAP_MM, BRIEF_GAP_FRAC * size)
+
+
 def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verified: bool = False) -> list[ValidationReport]:
     """Validate the given entries (all that have a truth.dxf if None) and update their status."""
     root = Path(root)
@@ -655,9 +748,17 @@ def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verifie
         rep = validate_entry(root, e)
         reports.append(rep)
         if rep.ok:
-            if mark_verified:
+            if e.brief and not _brief_fit_ok(rep):
+                # drawn from a card, so the card's truth is only trusted if it lines up with the drawing
+                if rep.alignment is not None:
+                    e.status = "mismatch"
+                    rep.warnings.append(f"the drawing differs from card {e.brief}: status is 'mismatch'; correct "
+                                        "truth.dxf (the card is only a draft of what you drew) and validate again")
+                elif e.status != "verified":
+                    e.status = "draft"
+            elif mark_verified:
                 e.status = "verified"
-            elif e.status == "draft":
+            elif e.status in ("draft", "mismatch"):
                 e.status = "labelled"
     save_index(entries, root)
     return reports
@@ -678,8 +779,8 @@ def _fmt_report(r: ValidationReport) -> str:
 
 
 def _table(entries: list[Entry]) -> str:
-    rows = [("id", "status", "photos", "pen", "paper", "dims", "t(mm)", "drawn_by")]
-    rows += [(e.id, e.status, str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
+    rows = [("id", "status", "split", "brief", "photos", "pen", "paper", "dims", "t(mm)", "drawn_by")]
+    rows += [(e.id, e.status, e.split, e.brief or "", str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
               f"{e.thickness:g}", e.drawn_by or "") for e in entries]
     w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
@@ -726,6 +827,197 @@ def _fmt_stats(st: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Briefs: printable part cards whose truth DXF already exists
+# --------------------------------------------------------------------------- #
+
+BRIEF_SEED_BASE = 50_000  # card number k uses seed 50000 + k; 50000-50999 is reserved for cards
+BRIEF_MAX = 1000
+# Shape cycle: card k uses entry k % 10. (name, outline weights, bend_side_probability or None = default)
+_BRIEF_CYCLE: tuple[tuple[str, dict[str, float], float | None], ...] = (
+    ("rectangle plate", {"rectangle": 1.0}, 0.0),
+    ("rectangle with bends", {"rectangle": 1.0}, 0.9),
+    ("L", {"L": 1.0}, None),
+    ("T", {"T": 1.0}, None),
+    ("U", {"U": 1.0}, None),
+    ("notches", {"notches": 1.0}, None),
+    ("tabs", {"tabs": 1.0}, None),
+    ("L", {"L": 1.0}, 0.0),
+    ("rectangle with bends", {"rectangle": 1.0}, 0.9),
+    ("mixed", {"rectangle": 0.25, "L": 0.15, "T": 0.12, "U": 0.12, "notches": 0.18, "tabs": 0.18}, 0.9),
+)
+_DIM_KINDS = ("length", "diameter", "radius", "angle")
+
+
+def brief_seed(number: int) -> int:
+    if not 0 <= number < BRIEF_MAX:
+        raise RealDataError(f"card number {number} is outside 0-{BRIEF_MAX - 1} (seeds 50000-50999 are reserved for cards)")
+    return BRIEF_SEED_BASE + number
+
+
+def brief_pattern(number: int) -> tuple[FlatPattern, dict]:
+    """The deterministic part for card ``number`` and its brief dict (without the id)."""
+    from .synthetic import GeneratorConfig, generate_pattern
+
+    seed = brief_seed(number)
+    name, shapes, bend_p = _BRIEF_CYCLE[number % len(_BRIEF_CYCLE)]
+    with_dims = number % 4 != 3  # 3 cards in 4 carry dimensions to write
+    over: dict = dict(shapes=dict(shapes), width_range=(60.0, 350.0), height_range=(50.0, 250.0),
+                      thicknesses=(0.8, 1.0, 1.5, 2.0), max_holes=5)
+    if bend_p is not None:
+        over["bend_side_probability"] = bend_p
+    if with_dims:
+        over["annotation_density"] = (0.5, 1.0)
+        cfg = GeneratorConfig.annotated(**over)
+    else:
+        cfg = GeneratorConfig.varied(**over)
+    pattern = generate_pattern(np.random.default_rng([seed]), cfg)
+    anns = [a for a in pattern.annotations]
+    dims = [a for a in anns if a.kind in _DIM_KINDS]
+    has_dims = bool(dims)
+    d = describe(pattern)
+    items = [{"kind": a.kind, "text": a.text, "value": float(a.value)} for a in anns] if has_dims else []
+    brief = {"seed": seed, "number": number, "family": d["family"], "cycle": name, "thickness": pattern.thickness,
+             "width_mm": round(d["width_mm"], 3), "height_mm": round(d["height_mm"], 3), "holes": d["holes"],
+             "cutouts": d["cutouts"], "bends": d["bends"], "has_dimensions": has_dims, "dimensions": items}
+    return pattern, brief
+
+
+def _ann_points(a) -> list:
+    pts = [a.text_anchor]
+    if a.dim_line:
+        pts += a.dim_line
+    for e in a.ext_lines:
+        pts += e
+    if a.leader:
+        pts += a.leader
+    return pts
+
+
+def render_card(pattern: FlatPattern, brief: dict, path: Path | None, pdf=None) -> None:
+    """Draw the A4 reference card with matplotlib (PNG to ``path``, and/or a page of an open ``PdfPages``)."""
+    import matplotlib
+
+    matplotlib.use("Agg", force=False)
+    import matplotlib.pyplot as plt
+
+    show = brief["has_dimensions"]
+    anns = pattern.annotations if show else []
+    polys = pattern_polylines(pattern)
+    pts = np.vstack(polys["cut"] + polys["bend"] + [np.array(_ann_points(a), float).reshape(-1, 2) for a in anns])
+    lo, hi = pts.min(axis=0) - 8.0, pts.max(axis=0) + 8.0
+    fig = plt.figure(figsize=(8.27, 11.69), dpi=150)
+    fig.text(0.5, 0.965, f"Card {brief['id']}: COPY THIS BY HAND in your own style", ha="center", fontsize=16,
+             fontweight="bold")
+    fig.text(0.5, 0.943, "Do not trace or print-and-scan. Any pen or pencil, any paper, your own handwriting, "
+             "as large as the page allows.", ha="center", fontsize=9.5)
+    ax_w, ax_h = 0.88 * 8.27, 0.60 * 11.69
+    ax = fig.add_axes([0.06, 0.30, 0.88, 0.60])
+    ax.set_axis_off()
+    ww, hh = hi - lo
+    s_in = min(ax_w / ww, ax_h / hh)  # inches per mm
+    cx, cy = (lo + hi) / 2
+    ax.set_xlim(cx - ax_w / s_in / 2, cx + ax_w / s_in / 2)
+    ax.set_ylim(cy - ax_h / s_in / 2, cy + ax_h / s_in / 2)
+    pt_mm = s_in * 72.0
+    for poly in polys["cut"]:
+        ax.plot(poly[:, 0], poly[:, 1], color="black", lw=2.2, solid_capstyle="round")
+    for poly in polys["bend"]:
+        ax.plot(poly[:, 0], poly[:, 1], color="black", lw=1.8, dashes=(7, 4))
+    for a in anns:
+        col = "#1f3a8a"
+        if a.dim_line:
+            (x0, y0), (x1, y1) = a.dim_line
+            ax.annotate("", xy=(x1, y1), xytext=(x0, y0), arrowprops=dict(arrowstyle="<->", color=col, lw=1.1,
+                                                                          shrinkA=0, shrinkB=0))
+        for (x0, y0), (x1, y1) in a.ext_lines:
+            ax.plot([x0, x1], [y0, y1], color=col, lw=0.8)
+        if a.leader:
+            ld = np.array(a.leader, float)
+            ax.plot(ld[:, 0], ld[:, 1], color=col, lw=1.0)
+            ax.annotate("", xy=tuple(ld[-1]), xytext=tuple(ld[-2]), arrowprops=dict(arrowstyle="-|>", color=col, lw=1.0,
+                                                                                    shrinkA=0, shrinkB=0))
+        fs = float(np.clip(a.text_height * pt_mm * 1.45, 9.0, 17.0))
+        # Cards are read by a person who copies them: every value is printed horizontally (a value rotated along a
+        # short vertical dimension was unreadable on early cards). The person may still write it rotated.
+        ax.text(a.text_anchor[0], a.text_anchor[1], a.text, rotation=0, ha="center", va="center",
+                fontsize=fs, color=col, fontweight="bold",
+                bbox=dict(boxstyle="square,pad=0.15", fc="white", ec="none", alpha=0.85))
+    # text block
+    lines = [f"Sheet thickness {brief['thickness']:g} mm. Overall size about {brief['width_mm']:.0f} x "
+             f"{brief['height_mm']:.0f} mm (keep the proportions roughly right; the card is not to scale).",
+             "Solid line = cut outline and holes.   Dashed line = bend."]
+    if show:
+        texts = [a.text for a in anns]
+        lines.append("Write these on your drawing, next to the feature they belong to, as shown in blue:")
+        lines.append("    " + "   |   ".join(texts))
+    else:
+        lines.append("Shape only: draw the outline, holes and bend lines. Do not write any dimensions.")
+    fig.text(0.06, 0.26, "\n".join(_wrap(lines, 104)), ha="left", va="top", fontsize=10, linespacing=1.5)
+    fig.text(0.5, 0.02, f"Sketch2CAD card {brief['id']} (seed {brief['seed']}). Photograph the finished drawing "
+             "(docs/real_data.md section 2), then: add --brief " + brief["id"], ha="center", fontsize=8, color="#555")
+    if path is not None:
+        fig.savefig(path, dpi=150)
+    if pdf is not None:
+        pdf.savefig(fig)
+    plt.close(fig)
+
+
+def _wrap(lines: list[str], width: int) -> list[str]:
+    import textwrap
+
+    out: list[str] = []
+    for ln in lines:
+        indent = len(ln) - len(ln.lstrip())
+        out += textwrap.wrap(ln, width, subsequent_indent=" " * indent) or [""]
+    return out
+
+
+def make_briefs(out: str | Path, n: int, start: int | None = None, log=print) -> list[str]:
+    """Write ``n`` cards ``bNNN/{truth.dxf, card.png, brief.json}`` plus one printable PDF; return the ids.
+
+    Never overwrites: ``start`` defaults to the number after the highest existing card, and an explicit
+    ``start`` that collides with an existing card is an error.
+    """
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    from .dxf_export import save_dxf
+    from .dxf_import import load_dxf
+
+    out = Path(out)
+    if n < 1:
+        raise RealDataError("--n must be at least 1")
+    existing = [int(m.group(1)) for p in (out.iterdir() if out.is_dir() else [])
+                if (m := re.fullmatch(r"b(\d{3})", p.name))]
+    if start is None:
+        start = max(existing) + 1 if existing else 0
+    nums = list(range(start, start + n))
+    brief_seed(nums[0]), brief_seed(nums[-1])
+    clash = [f"b{k:03d}" for k in nums if (out / f"b{k:03d}").exists()]
+    if clash:
+        raise RealDataError(f"{', '.join(clash)} already exist in {out}; cards are never overwritten (use a different --start)")
+    out.mkdir(parents=True, exist_ok=True)
+    ids = [f"b{k:03d}" for k in nums]
+    pdf_path = out / f"briefs_{ids[0]}-{ids[-1]}.pdf"
+    with PdfPages(pdf_path) as pdf:
+        for k, bid in zip(nums, ids):
+            pattern, brief = brief_pattern(k)
+            brief = {"id": bid, **brief}
+            d = out / bid
+            d.mkdir()
+            save_dxf(pattern, d / "truth.dxf", include_notes=True)
+            problems = load_dxf(d / "truth.dxf").pattern.validate()
+            if problems:  # pragma: no cover - the generator only makes valid parts
+                shutil.rmtree(d)
+                raise RealDataError(f"{bid}: generated truth does not validate: {problems}")
+            render_card(pattern, brief, d / "card.png", pdf)
+            (d / "brief.json").write_text(json.dumps(brief, indent=2) + "\n", encoding="utf-8")
+            log(f"{bid}: {brief['cycle']}, {brief['width_mm']:.0f} x {brief['height_mm']:.0f} mm, t={brief['thickness']:g}, "
+                f"{'with dimensions' if brief['has_dimensions'] else 'shape only'}")
+    log(f"Printable sheet: {pdf_path}")
+    return ids
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 
@@ -747,6 +1039,14 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--no-dimensions", action="store_true", help="the sketch has no written dimensions")
     a.add_argument("--notes", default="")
     a.add_argument("--drawn-by", default=None)
+    a.add_argument("--brief", default=None, metavar="bNNN",
+                   help="the card this was drawn from: truth, size, thickness and dimensions come from it")
+    a.add_argument("--briefs-dir", default=None, help="where the cards are (default <root>/briefs)")
+
+    b = sub.add_parser("brief", help="make printable part cards (with their truth DXF already made)")
+    b.add_argument("--n", type=int, default=30)
+    b.add_argument("--out", default=None, help="default <root>/briefs")
+    b.add_argument("--start", type=int, default=None, help="first card number (default: after the last existing)")
 
     v = sub.add_parser("validate", help="check truth.dxf, write truth_overlay.jpg, set status")
     v.add_argument("id", nargs="?")
@@ -761,12 +1061,23 @@ def main(argv: list[str] | None = None) -> int:
             e = add_sketch(args.root, args.photos, args.id, width_mm=args.width_mm, height_mm=args.height_mm,
                            thickness=args.thickness, pen=args.pen, paper=args.paper,
                            has_dimensions=not args.no_dimensions, notes=args.notes, drawn_by=args.drawn_by,
-                           log=lambda m: print(m))
+                           brief=args.brief, briefs_dir=args.briefs_dir, log=lambda m: print(m))
             d = Path(args.root) / e.id
-            print(f"Added '{e.id}' ({len(e.photos)} photo(s)).")
+            print(f"Added '{e.id}' ({len(e.photos)} photo(s)), status {e.status}, split {e.split}.")
+            if e.split == "test":
+                print("This sketch is in the 'test' split: look at its overlay only to check the label, never to tune.")
+            if e.brief:
+                if e.status == "labelled":
+                    print(f"Next: just look at {d / 'truth_overlay.jpg'}; if the lines sit on your drawing you are done.")
+                return 0
             if (d / "draft.dxf").exists():
                 print(f"Next: check {d / 'draft_check.jpg'}, correct {d / 'draft.dxf'} in a CAD program and save it as "
                       f"{d / 'truth.dxf'}, then run: validate {e.id}")
+            return 0
+        if args.cmd == "brief":
+            ids = make_briefs(args.out or Path(args.root) / BRIEFS_DIR, args.n, args.start, log=print)
+            print(f"{len(ids)} card(s) made ({ids[0]} to {ids[-1]}). Print the PDF, draw each card by hand, "
+                  "photograph it, then: add photo.jpg --id sNNN --brief bNNN")
             return 0
         if args.cmd == "validate":
             reps = validate_ids(args.root, [args.id] if args.id else None, mark_verified=args.verified)

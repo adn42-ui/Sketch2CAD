@@ -256,3 +256,154 @@ def test_fit_alignment_finds_the_true_pose(tmp_path, seed):
     # hints from a bad draft must not break it
     b = rd.fit_alignment(gt, pre.mask, px_per_mm=a.scale / 8, rotation_deg=37.0)
     assert b.inlier_frac > 0.8
+
+
+# --------------------------------------------------------------------------- #
+# Briefs (printable cards), `add --brief`, and the fixed dev/test split
+# --------------------------------------------------------------------------- #
+
+
+def _entry_dict(**kw):
+    d = {"id": "s1", "photos": ["s1/photo_1.jpg"], "truth": "s1/truth.dxf", "thickness": 1.0, "pen": "pen",
+         "paper": "plain", "has_dimensions": True, "notes": "", "status": "draft"}
+    d.update(kw)
+    return d
+
+
+def test_entry_dict_new_fields_and_old_entries_still_load(root):
+    assert rd.validate_entry_dict(_entry_dict()) == []  # an old entry: no split, no brief
+    assert rd.validate_entry_dict(_entry_dict(split="dev", brief="b007", status="mismatch")) == []
+    assert any("split" in p for p in rd.validate_entry_dict(_entry_dict(split="train")))
+    assert any("brief" in p for p in rd.validate_entry_dict(_entry_dict(brief=7)))
+    assert any("status" in p for p in rd.validate_entry_dict(_entry_dict(status="bogus")))
+    assert any("unknown" in p for p in rd.validate_entry_dict(_entry_dict(zzz=1)))
+    root.mkdir()
+    (root / "index.json").write_text(json.dumps([_entry_dict()]), encoding="utf-8")
+    (e,) = rd.load_index(root)
+    assert e.brief is None and e.split == rd.assign_split("s1")
+    rd.save_index([e], root)
+    assert json.loads((root / "index.json").read_text(encoding="utf-8"))[0]["split"] == e.split  # now stored
+
+
+def test_assign_split_is_deterministic_and_about_one_in_three():
+    ids = [f"s{i:03d}" for i in range(300)]
+    splits = [rd.assign_split(i) for i in ids]
+    assert splits == [rd.assign_split(i) for i in ids]
+    assert set(splits) == {"dev", "test"}
+    assert 70 <= splits.count("test") <= 130
+
+
+def test_load_index_split_and_final_test_guard(root):
+    root.mkdir()
+    ids = [f"s{i:03d}" for i in range(12)]
+    (root / "index.json").write_text(json.dumps([_entry_dict(id=i, photos=[f"{i}/p.jpg"], truth=f"{i}/t.dxf") for i in ids]),
+                                     encoding="utf-8")
+    dev = rd.load_index(root, split="dev")
+    assert dev and all(e.split == "dev" for e in dev)
+    with pytest.raises(rd.RealDataError, match="final test"):
+        rd.load_index(root, split="test")
+    test = rd.load_index(root, split="test", final_test=True)
+    assert test and {e.id for e in test} | {e.id for e in dev} == set(ids)
+    with pytest.raises(rd.RealDataError):
+        rd.load_index(root, split="train")
+    with pytest.raises(rd.RealDataError):
+        rd.load_index(root, split="dev", final_test=True)
+    from sketch2cad import evalset
+
+    with pytest.raises(SystemExit):
+        evalset.check_real_split("test", final_test=False)
+    evalset.check_real_split("dev", final_test=False)
+    evalset.check_real_split("test", final_test=True)
+
+
+@pytest.fixture(scope="module")
+def cards(tmp_path_factory):
+    out = tmp_path_factory.mktemp("briefs")
+    ids = rd.make_briefs(out, 2, start=3, log=lambda m: None)  # b003 (shape only), b004 (with dimensions)
+    return out, ids
+
+
+def _card_photo(number: int, path: Path) -> None:
+    """A simulated phone photo of a drawing of card ``number``."""
+    pattern, _ = rd.brief_pattern(number)
+    rng = np.random.default_rng([number, 5])
+    info = make_render_info(pattern, 4.0, margin_mm=25.0)
+    sketch, _ = sketchify(pattern, info, rng)
+    photo, _, _ = photograph(sketch, rng)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    assert cv2.imwrite(str(path), photo)
+
+
+def test_make_briefs_files_seeds_and_roundtrip(cards):
+    out, ids = cards
+    assert ids == ["b003", "b004"]
+    assert (out / "briefs_b003-b004.pdf").stat().st_size > 1000
+    for bid in ids:
+        d = out / bid
+        assert (d / "card.png").is_file() and (d / "truth.dxf").is_file()
+        b = json.loads((d / "brief.json").read_text(encoding="utf-8"))
+        assert b["id"] == bid and 50000 <= b["seed"] <= 50999 and b["seed"] == 50000 + b["number"]
+        assert b["thickness"] in (0.8, 1.0, 1.5, 2.0) and 40 <= b["width_mm"] <= 420
+        res = load_dxf(d / "truth.dxf")
+        assert res.pattern.validate() == []
+        assert abs(res.pattern.thickness - b["thickness"]) < 1e-9
+        img = cv2.imdecode(np.fromfile(str(d / "card.png"), np.uint8), cv2.IMREAD_COLOR)
+        assert img.shape[0] > 1500  # A4 at 150 dpi
+    b3 = json.loads((out / "b003" / "brief.json").read_text(encoding="utf-8"))
+    b4 = json.loads((out / "b004" / "brief.json").read_text(encoding="utf-8"))
+    assert not b3["has_dimensions"] and b3["dimensions"] == []  # card 3 of every 4 is shape only
+    assert b4["has_dimensions"] and b4["dimensions"]
+
+
+def test_make_briefs_never_overwrites_and_continues_numbering(cards):
+    out, _ = cards
+    before = (out / "b003" / "brief.json").read_text(encoding="utf-8")
+    with pytest.raises(rd.RealDataError, match="never overwritten"):
+        rd.make_briefs(out, 2, start=4, log=lambda m: None)
+    assert (out / "b003" / "brief.json").read_text(encoding="utf-8") == before and not (out / "b005").exists()
+    assert rd.brief_seed(0) == 50000 and rd.brief_seed(999) == 50999
+    with pytest.raises(rd.RealDataError):
+        rd.brief_seed(1000)
+
+
+def test_brief_pattern_is_deterministic():
+    a, ba = rd.brief_pattern(11)
+    b, bb = rd.brief_pattern(11)
+    assert a.to_dict() == b.to_dict() and ba == bb
+
+
+def test_add_brief_labels_from_card(cards, root, tmp_path):
+    out, _ = cards
+    _card_photo(4, tmp_path / "in" / "p.jpg")
+    msgs = []
+    e = rd.add_sketch(root, [tmp_path / "in" / "p.jpg"], "s001", pen="pencil", brief="b004", briefs_dir=out,
+                      log=msgs.append)
+    b = json.loads((out / "b004" / "brief.json").read_text(encoding="utf-8"))
+    assert e.brief == "b004" and e.thickness == b["thickness"] and e.has_dimensions
+    assert e.split == rd.assign_split("s001") and e.status == "labelled", msgs
+    assert (root / "s001" / "truth.dxf").read_bytes() == (out / "b004" / "truth.dxf").read_bytes()
+    assert (root / "s001" / "truth_overlay.jpg").is_file() and (root / "s001" / "draft_check.jpg").is_file()
+    stored = json.loads((root / "index.json").read_text(encoding="utf-8"))[0]
+    assert stored["brief"] == "b004" and stored["split"] == e.split
+    assert rd.load_index(root, check_files=True)[0].status == "labelled"
+
+
+def test_add_brief_mismatch_when_drawn_differently(cards, root, tmp_path):
+    out, _ = cards
+    _card_photo(4, tmp_path / "in" / "q.jpg")  # a photo of card 4's part ...
+    msgs = []
+    e = rd.add_sketch(root, [tmp_path / "in" / "q.jpg"], "s002", brief="b003", briefs_dir=out, log=msgs.append)
+    assert e.status == "mismatch", msgs  # ... registered against card 3: does not line up
+    assert any("differs" in m or "does not line up" in m for m in msgs)
+    (rep,) = rd.validate_ids(root, ["s002"])
+    assert rd.load_index(root)[0].status == "mismatch"  # still mismatch until truth.dxf is corrected
+    shutil.copyfile(out / "b004" / "truth.dxf", root / "s002" / "truth.dxf")  # the user fixes the truth
+    (rep,) = rd.validate_ids(root, ["s002"])
+    assert rd.load_index(root)[0].status == "labelled"
+
+
+def test_add_brief_unknown_card(root, tmp_path):
+    _card_photo(4, tmp_path / "in" / "p.jpg")
+    with pytest.raises(rd.RealDataError, match="not found"):
+        rd.add_sketch(root, [tmp_path / "in" / "p.jpg"], "s003", brief="b999", briefs_dir=tmp_path / "nowhere")
+    assert not (root / "s003").exists()
