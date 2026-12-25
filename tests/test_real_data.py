@@ -466,3 +466,35 @@ def test_card_fit_accepts_a_stretched_drawing_but_not_a_different_part():
     p3, m3 = _card_mask(3)
     ok, a = _fits(p4, m3)  # a different part must still fail
     assert not ok, (a.inlier_frac, a.residual_mm, a.aspect)
+
+
+def test_accept_card_requires_a_brief(root, tmp_path):
+    _card_photo(4, tmp_path / "in" / "a.jpg")
+    with pytest.raises(rd.RealDataError, match="--accept-card"):
+        rd.add_sketch(root, [tmp_path / "in" / "a.jpg"], "s001", accept_card=True, log=lambda m: None)
+    assert not (root / "s001").exists()
+    root.mkdir(exist_ok=True)
+    (root / "index.json").write_text(json.dumps([_entry_dict()]), encoding="utf-8")  # an entry without a brief
+    with pytest.raises(rd.RealDataError, match="only applies to sketches drawn from a card"):
+        rd.validate_ids(root, ["s1"], accept_card=True)
+    with pytest.raises(rd.RealDataError, match="explicit sketch id"):
+        rd.validate_ids(root, None, accept_card=True)
+
+
+def test_accept_card_sets_labelled_records_fit_and_roundtrips(cards, root, tmp_path):
+    out, _ = cards
+    _card_photo(4, tmp_path / "in" / "q.jpg")
+    e = rd.add_sketch(root, [tmp_path / "in" / "q.jpg"], "s002", brief="b003", briefs_dir=out, log=lambda m: None)
+    assert e.status == "mismatch" and not e.accepted_by_user  # without the flag nothing changes
+    (rep,) = rd.validate_ids(root, ["s002"], accept_card=True)
+    e = rd.load_index(root, check_files=True)[0]
+    assert e.status == "labelled" and e.accepted_by_user
+    assert e.accept_reason.startswith("same part as card b003, drawn freely; automatic fit gap ")
+    assert f"on-ink {rep.alignment.inlier_frac:.2f}" in e.accept_reason
+    raw = json.loads((root / "index.json").read_text(encoding="utf-8"))[0]
+    assert raw["accepted_by_user"] is True and raw["accept_reason"] == e.accept_reason and raw["brief"] == "b003"
+    assert rd._table([e]).splitlines()[1].split()[1] == "labelled*"
+    rd.validate_ids(root, ["s002"])  # a plain re-validate keeps the accepted status
+    assert rd.load_index(root)[0].status == "labelled"
+    assert rd.validate_entry_dict(raw) == []
+    assert any("accepted_by_user" in p for p in rd.validate_entry_dict({**raw, "accepted_by_user": "yes"}))

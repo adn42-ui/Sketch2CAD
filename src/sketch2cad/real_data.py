@@ -91,6 +91,8 @@ class Entry:
     drawn_by: str | None = None  # free text, optional
     brief: str | None = None  # id of the printed card this was drawn from (e.g. "b007"), if any
     split: str = "dev"  # "dev" (tune and look freely) or "test" (final test only); fixed at registration
+    accepted_by_user: bool = False  # a person looked at the overlay and confirmed "same part as the card" (--accept-card)
+    accept_reason: str | None = None
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -98,6 +100,10 @@ class Entry:
             del d["drawn_by"]
         if d["brief"] is None:
             del d["brief"]
+        if not d["accepted_by_user"]:
+            del d["accepted_by_user"]
+        if d["accept_reason"] is None:
+            del d["accept_reason"]
         return d
 
     @property
@@ -122,7 +128,7 @@ def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
             problems.append(f"{name}: missing field '{key}'")
         elif (isinstance(d[key], bool) and typ is not bool) or not isinstance(d[key], typ):
             problems.append(f"{name}: '{key}' must be {_type_name(typ)}, got {type(d[key]).__name__}")
-    extra = set(d) - set(_REQUIRED) - {"drawn_by", "brief", "split"}
+    extra = set(d) - set(_REQUIRED) - {"drawn_by", "brief", "split", "accepted_by_user", "accept_reason"}
     if extra:
         problems.append(f"{name}: unknown field(s) {sorted(extra)}")
     if problems:
@@ -143,6 +149,10 @@ def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
         problems.append(f"{name}: 'drawn_by' must be text or null")
     if "brief" in d and d["brief"] is not None and not (isinstance(d["brief"], str) and d["brief"]):
         problems.append(f"{name}: 'brief' must be a card id like 'b007' or null")
+    if "accepted_by_user" in d and not isinstance(d["accepted_by_user"], bool):
+        problems.append(f"{name}: 'accepted_by_user' must be true or false")
+    if "accept_reason" in d and d["accept_reason"] is not None and not isinstance(d["accept_reason"], str):
+        problems.append(f"{name}: 'accept_reason' must be text or null")
     if "split" in d and d["split"] not in SPLITS:
         problems.append(f"{name}: split must be one of {list(SPLITS)}, got {d['split']!r}")
     return problems
@@ -171,6 +181,7 @@ def entry_from_dict(d: dict) -> Entry:
     return Entry(id=d["id"], photos=list(d["photos"]), truth=d["truth"], thickness=float(d["thickness"]),
                  pen=d["pen"], paper=d["paper"], has_dimensions=d["has_dimensions"], notes=d["notes"],
                  status=d["status"], drawn_by=d.get("drawn_by"), brief=d.get("brief"),
+                 accepted_by_user=bool(d.get("accepted_by_user", False)), accept_reason=d.get("accept_reason"),
                  split=d.get("split") or assign_split(d["id"]))
 
 
@@ -624,7 +635,8 @@ BRIEF_GAP_FRAC = 0.03  # of the part's longer side
 def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, width_mm: float | None = None,
                height_mm: float | None = None, thickness: float = 1.0, pen: str = "pen", paper: str = "plain",
                has_dimensions: bool = True, notes: str = "", drawn_by: str | None = None,
-               brief: str | None = None, briefs_dir: str | Path | None = None, log=print) -> Entry:
+               brief: str | None = None, briefs_dir: str | Path | None = None, accept_card: bool = False,
+               log=print) -> Entry:
     """Copy photos into ``<root>/<id>/``, make a draft DXF from the first readable one and index the sketch.
 
     With ``brief`` ("b007"): the sketch was drawn from that printed card (see ``make_briefs``), so its
@@ -633,6 +645,8 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
     """
     root = Path(root)
     bdir = None
+    if accept_card and not brief:
+        raise RealDataError("--accept-card only applies to a sketch drawn from a card: give --brief bNNN")
     if brief:
         bdir = Path(briefs_dir) if briefs_dir else root / BRIEFS_DIR
         bdir = bdir / brief
@@ -714,7 +728,7 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
         raise
     save_index(entries + [entry], root)
     if bdir is not None:
-        rep = validate_ids(root, [sketch_id])[0]
+        rep = validate_ids(root, [sketch_id], accept_card=accept_card)[0]
         for line in _fmt_report(rep).splitlines():
             log(line)
         entry = next(e for e in load_index(root) if e.id == sketch_id)
@@ -814,11 +828,19 @@ def _brief_fit_ok(rep: ValidationReport) -> bool:
     return a.inlier_frac >= BRIEF_MIN_ON_INK and a.residual_mm <= max(BRIEF_MIN_GAP_MM, BRIEF_GAP_FRAC * size)
 
 
-def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verified: bool = False) -> list[ValidationReport]:
+def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verified: bool = False,
+                 accept_card: bool = False) -> list[ValidationReport]:
     """Validate the given entries (all that have a truth.dxf if None) and update their status."""
     root = Path(root)
     entries = load_index(root)
     by_id = {e.id: e for e in entries}
+    if accept_card:
+        if not ids:
+            raise RealDataError("--accept-card needs an explicit sketch id (you confirm one overlay at a time)")
+        for i in ids:
+            if i in by_id and not by_id[i].brief:
+                raise RealDataError(f"{i}: --accept-card only applies to sketches drawn from a card (no 'brief' "
+                                    "recorded); fix truth.dxf instead")
     if ids:
         for i in ids:
             if i not in by_id:
@@ -835,7 +857,20 @@ def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verifie
         if rep.ok and e.brief and "fit_aspect" in rep.info:
             tag = f"[card fit: aspect x{rep.info['fit_aspect']:.2f}, shear {rep.info['fit_shear']:+.2f}]"
             e.notes = (re.sub(r"\s*\[card fit:[^\]]*\]", "", e.notes) + " " + tag).strip()
-        if rep.ok:
+        if rep.ok and accept_card:
+            if rep.alignment is None:
+                raise RealDataError(f"{e.id}: no overlay could be made, so there is nothing to accept; retake the photo")
+            a = rep.alignment
+            e.accepted_by_user = True
+            e.accept_reason = (f"same part as card {e.brief}, drawn freely; automatic fit gap {a.residual_mm:.1f} mm, "
+                               f"on-ink {a.inlier_frac:.2f}")
+            if e.status != "verified":
+                e.status = "labelled"
+            rep.warnings.append(f"accepted by you: {e.accept_reason}")
+        elif rep.ok and e.brief and e.accepted_by_user:
+            if mark_verified:
+                e.status = "verified"  # accepted earlier: re-validating keeps the status
+        elif rep.ok:
             if e.brief and not _brief_fit_ok(rep):
                 # drawn from a card, so the card's truth is only trusted if it lines up with the drawing
                 if rep.alignment is not None:
@@ -870,7 +905,7 @@ def _fmt_report(r: ValidationReport) -> str:
 
 def _table(entries: list[Entry]) -> str:
     rows = [("id", "status", "split", "brief", "photos", "pen", "paper", "dims", "t(mm)", "drawn_by")]
-    rows += [(e.id, e.status, e.split, e.brief or "", str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
+    rows += [(e.id, e.status + ("*" if e.accepted_by_user else ""), e.split, e.brief or "", str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
               f"{e.thickness:g}", e.drawn_by or "") for e in entries]
     w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
@@ -1132,6 +1167,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--brief", default=None, metavar="bNNN",
                    help="the card this was drawn from: truth, size, thickness and dimensions come from it")
     a.add_argument("--briefs-dir", default=None, help="where the cards are (default <root>/briefs)")
+    a.add_argument("--accept-card", action="store_true", help="with --brief: accept the card's truth without the "
+                   "automatic fit passing (only after looking at truth_overlay.jpg)")
 
     b = sub.add_parser("brief", help="make printable part cards (with their truth DXF already made)")
     b.add_argument("--n", type=int, default=30)
@@ -1141,6 +1178,9 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("validate", help="check truth.dxf, write truth_overlay.jpg, set status")
     v.add_argument("id", nargs="?")
     v.add_argument("--verified", action="store_true", help="after eyeballing the overlay, mark as verified")
+    v.add_argument("--accept-card", action="store_true",
+                   help="card sketches only: you looked at truth_overlay.jpg and it is the card's part, drawn freely "
+                        "(or too faint for the automatic fit): set labelled and record the fit")
 
     sub.add_parser("list", help="table of sketches and statuses")
     sub.add_parser("stats", help="counts by shape family, pen, paper")
@@ -1151,7 +1191,8 @@ def main(argv: list[str] | None = None) -> int:
             e = add_sketch(args.root, args.photos, args.id, width_mm=args.width_mm, height_mm=args.height_mm,
                            thickness=args.thickness, pen=args.pen, paper=args.paper,
                            has_dimensions=not args.no_dimensions, notes=args.notes, drawn_by=args.drawn_by,
-                           brief=args.brief, briefs_dir=args.briefs_dir, log=lambda m: print(m))
+                           brief=args.brief, briefs_dir=args.briefs_dir, accept_card=args.accept_card,
+                           log=lambda m: print(m))
             d = Path(args.root) / e.id
             print(f"Added '{e.id}' ({len(e.photos)} photo(s)), status {e.status}, split {e.split}.")
             if e.split == "test":
@@ -1170,7 +1211,8 @@ def main(argv: list[str] | None = None) -> int:
                   "photograph it, then: add photo.jpg --id sNNN --brief bNNN")
             return 0
         if args.cmd == "validate":
-            reps = validate_ids(args.root, [args.id] if args.id else None, mark_verified=args.verified)
+            reps = validate_ids(args.root, [args.id] if args.id else None, mark_verified=args.verified,
+                               accept_card=args.accept_card)
             if not reps:
                 print("nothing to validate: no entry has a truth.dxf yet")
                 return 0

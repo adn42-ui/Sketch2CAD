@@ -41,6 +41,14 @@ correct a DXF by hand.
    a hole elsewhere, forgot a bend, or the page was not readable), the status is `mismatch` (or stays
    `draft`): fix `truth.dxf` as in section 4 step 2, or retake the photo, then run `validate s001`.
 
+   **When to use `--accept-card`:** the overlay shows the card's part (same outline, same holes, same bends) but
+   the automatic check still says `mismatch`, because you drew it freely or the pencil is too faint for the ink to be
+   found. Look at `truth_overlay.jpg`, then run `validate s001 --accept-card` (or add it to `add`). The status becomes
+   `labelled` (shown as `labelled*` by `list`) and the entry records `accepted_by_user: true` with the reason and the
+   automatic fit numbers. **When NOT to:** a feature is missing or added (a hole you forgot, an extra bend, a different
+   notch). Then the card is not what you drew: fix `truth.dxf` instead. It only works on sketches registered with
+   `--brief`.
+
 Free-form sketches (parts you design and draw yourself, no card) are still valuable: they are the
 messier, more varied ones, and the cards only cover the shapes we thought of. Please also draw **some
 free-form sketches** (a third of the set is a good aim) and register them with the manual workflow in
@@ -334,6 +342,8 @@ notched / T / U, complex) and by features (holes, cutouts, bends). Use it to see
 | `notes` | string | yes | free text, may be empty |
 | `status` | `draft`, `labelled`, `verified`, `mismatch` | yes | see above; `mismatch` = drawn differently from its card, fix `truth.dxf` |
 | `brief` | string or null | no | id of the card it was drawn from |
+| `accepted_by_user` | true or false | no | `--accept-card`: a person confirmed it is the card's part despite the automatic fit |
+| `accept_reason` | string or null | no | what was accepted, with the automatic fit gap and on-ink share |
 | `split` | `dev` or `test` | no (added on load if missing) | fixed at registration; see the split rule at the top |
 
 Any other field, a missing field, a wrong type or a duplicate id is reported with the entry and
@@ -361,7 +371,10 @@ longer side)). A different part, or a drawing that needs more stretch than the l
 **For the real benchmark (WP16):** card sketches *with* dimensions are scored against the card's true millimetres (the
 solver should recover them from the written values, so the drawing's own proportions do not matter). Shape-only card
 sketches have no written size to recover, so they are scored on topology, feature counts and affine-aligned
-positions, not on absolute size.
+positions, not on absolute size. Within a dimensioned card sketch, a feature constrained by a written dimension is
+scored in the card's true mm; a feature with no written dimension (for example the bend positions on b009) is scored
+by its affine-aligned relative position with a tolerance of 5 % of the part's longer side (proposed), because nothing
+on the paper fixes it.
 
 The photo is flattened with the normal page detection (the page corners become a rectangle). The
 DXF has no idea where it sits on that page, so a similarity transform (one scale, a rotation and a
