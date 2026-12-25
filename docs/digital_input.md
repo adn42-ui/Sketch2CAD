@@ -58,7 +58,29 @@ Tuned only on seeds 1000-1099; the tables below are filled in from `python -m sk
 ink (white on dark), white / tinted / dark / transparent backgrounds, light anti-aliasing, 0-30% of the generator's
 hand wobble, 15% JPEG. Photos: the existing camera simulation. Same patterns, width given.
 
-RESULTS_PLACEHOLDER
+SYNTHETIC, development seeds (not a clean test), n=100 each, width given, default pipeline (no text separation).
+"Fully correct" = the existing `bench_reconstruct` definition, % of all drawings.
+
+| Seed / shapes | Input | Reconstructed | Fully correct | Topology right | Counts right | Cutouts right |
+|---|---|---|---|---|---|---|
+| 7000 classic | digital | 100% | 78.0% | 100% | 78.0% | 96.0% |
+| 7000 classic | photo | 98% | 45.0% | 98.0% | 75.5% | 96.9% |
+| 7100 varied | digital | 100% | 29.0% | 51.0% | 64.0% | 75.0% |
+| 7100 varied | photo | 97% | 22.0% | 55.7% | 64.9% | 72.2% |
+| 7400 annotated | digital | 98% | 0.0% | 14.3% | 11.2% | 49.0% |
+| 7400 annotated | photo | 93% | 1.0% | 15.1% | 8.6% | 40.9% |
+
+(Topology / counts / cutouts are % of reconstructed drawings.) Tuning seeds 1000-1099 gave the same picture
+(classic digital 86% vs photo 43%; varied 31% vs 14%). `auto` chose correctly on 100/100 digital renders and
+100/100 photos on every block above (an earlier flatness test misread 5/100 blurry photos as digital on seed 1000;
+fixed by the exact-colour test).
+
+Reading: digital is as good as or better than photo on clean geometry because there is no page-finding, perspective or
+lighting error, but the same detector limits remain (varied outlines, annotations): digital does not fix those, and
+the digital result is not "real-world accuracy". Digital classic still misses about 20% of drawings on feature counts
+(mostly small holes / dashes lost in the detector, the same failure class as photos), not a digital-front-end problem
+that was diagnosed in detail.
+
 
 ## Limitations
 
