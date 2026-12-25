@@ -367,3 +367,57 @@ Rules:
 - **Solver outcomes (with width):** applied 17 / 13; applied bend notes 7 / 5; checked 11 / 9; rejected because they disagree with the drawing 7 / 10; unmatched 7 / 12; candidate unused 2 / 4.
 - **Regression (seed 7400, drawing 26):** WP10 read "146.5" as "146" with hard (confident) status. The 0.5 mm difference is inside the solver tolerance, so it was applied, the outline moved 0.34 mm, and the drawing failed fully correct. This confirms that confident decimal-point losses pass through the solver silently.
 - **Status:** the interface works end to end, but the integration adds nothing yet on photos. It must stay disabled by default.
+
+## E20. WP11 solver guard against misread decimals and digits (synthetic)
+- **Commit:** merge 0b2c328 (branch commit 4b392e7). Files: solve.py, bench_solve.py, tests/test_solve_guard.py.
+- **Dataset:** SYNTHETIC annotated drawings, development seeds 7400 and 8000, n=100; tuning seed 1000 only. Frozen test set not used.
+- **Command:** `python -m sketch2cad.bench_solve --n 100 --seed {7400,8000} --front {gt,clean} --corruptions` (baseline: `--no-guard`).
+- **Rule:** a hard WP10 reading is marked `suspect` and not applied when a variant of its text (lost ".5", decimal point inserted, digit inserted or deleted, WP10 alternatives) fits the drawing within 2 sigma and better than the reading by more than 1 sigma (sigma from pen width), or when an integer reading sits nearer v+0.5. Ground-truth inputs are never touched.
+- **Results, fully correct, baseline -> guard:** decimal_lost gt 51 -> 58% (7400), 56 -> 61% (8000); reported (not silent) decimal_lost gt 66 -> 83% (7400), 57 -> 85% (8000). digit_dropped unchanged (already 100% reported). Uncorrupted ground-truth inputs unchanged at 64% / 77%. Cost on correct WP10 integers (wp10_clean): about -1 point fully correct (64 -> 63, 77 -> 76).
+- **Verification by orchestrator:** gt 7400 and 8000 with guard, and gt 7400 `--no-guard`, reproduced line for line; full suite 544 passed.
+- **Status:** improves safety; does not fix the E19 case (146 read for 146.5 within 0.34 mm), which is undetectable from the drawing. WP11 remains OPEN.
+
+## E21. WP12 pipeline and bench CLI
+- **Commit:** merge fd82ca1 (branch commit 8cf01d6). Files: pipeline.py, bench.py, convert.py, demo.py, pyproject.toml scripts, tests/test_pipeline.py, tests/_legacy_convert.py.
+- **What:** `pipeline.run` returns `PipelineResult` with per-stage timings; convert and demo rebuilt on it; CLIs `sketch2cad` and `sketch2cad-bench`. The bench dispatcher refuses seeds >= 900000.
+- **Verification:** `test_convert_identical_to_legacy` (old vs new convert on 6 synthetic photos from tuning seed 1000: warnings, DXF entities, part.json/part.png/comparison.jpg bytes identical) passes; frozen seed 900000 refused (checked by orchestrator); full suite 557 passed.
+- **Status:** WP12 done-when (all CLIs through the pipeline, per-stage timings) met. No accuracy change by design.
+
+## E22. WP13 U-Net ink classifier v1 (synthetic, opt-in, not wired in)
+- **Commit:** merge a8bec51 (branch commit df3dd15). Model `models/ink_unet_v1.pt`, 1.55 MB, 377,795 parameters; trained on 209 synthetic drawings (seeds 1000, 2000, 2600; no development seed), 1200 steps, best step 750.
+- **Command:** `python -m sketch2cad.bench_unet --seed 7400 --n 100` (annotated), plus unannotated blocks 7000 classic, 7100 varied, 7300 varied (n=100 each).
+- **Results (SYNTHETIC seed 7400, classical -> U-Net):** part IoU 0.760 -> 0.860; dimension IoU 0.320 -> 0.590; text IoU 0.508 -> 0.820; mIoU 0.529 -> 0.757; text P/R 0.820/0.572 -> 0.932/0.872; dimension P/R/F1 0.703/0.371/0.485 -> 0.832/0.669/0.742. Unannotated drawings: U-Net relabels part ink on 267/300 drawings (8.35% of ink) vs classical 7/300 (0.29%). Inference 2.3 s vs 0.78 s per drawing on the loaded machine.
+- **Verification by orchestrator:** reproduced exactly; full suite 564 passed.
+- **Status:** target mIoU >= 0.85 MISSED; unsafe as default (unannotated drawings). WP13 OPEN. Next: retrain with far more annotated and unannotated data.
+
+## E23. Corners and holes round (synthetic)
+- **Commit:** merge 7c612f1 (branch commit 0b20d9e). Files: ink/classical.py (`enclosed_round_holes`, default on), primitives.py (`recover_corner_fillets`, opt-in), detect.py, bench_reconstruct.py (extra column only), tests/test_corners_holes.py.
+- **Results (SYNTHETIC, bench_reconstruct fully correct, before -> after):** varied 7100 22.4 -> 25.5%; varied 8100 20.4, 8200 18.4, 7300 20.2 unchanged; classic 7000 n=200 50.0 -> 50.5%; classic 7100 57.1 unchanged. Holes matched classic 7000 519 -> 528 of 574. bench_detect hole F1 classic 7000 0.964 -> 0.972, varied 7100 0.959 -> 0.977; no F1 fell. bench_solve unchanged. Small-corner recovery was left opt-in because it lowered dev-seed results (varied 8100 20.4 -> 19.6%, classic 7000 topology 99.0 -> 97.4%).
+- **New EXTRA column "fully correct (B, extra)"** (outline compared with ground truth whose sub-drawable corners are sharpened): varied 8100 27.6, 8200 21.4, 7100 27.6, 7300 21.2. It is NOT the headline; the headline metric is unchanged.
+- **Verification by orchestrator:** varied 7100, classic 7000 n=200 and bench_detect varied 7100 reproduced exactly; full suite 570 passed.
+- **Status:** improvement; WP11 70% target still not met.
+
+## E24. Real-sketch cards and card alignment (tooling)
+- **Commits:** merge 29dca53 (cards: real_data brief, `--brief`, fixed dev/test split with `check_real_split` guard, values printed horizontally) and merge 9a4f6fb (alignment: rotation/scale search with ink cleaning, bounded affine check aspect 0.80-1.25 and shear 0.1, `--accept-card` user confirmation shown as `labelled*`).
+- **Dataset:** cards use seeds 50000-50999. 30 cards (b000-b029) generated for the user.
+- **Verification:** tests/test_real_data.py passes; full suite 579 and 627 passed.
+- **Status:** tooling only, no accuracy claim.
+
+## E25. Text recall round 3 (synthetic)
+- **Commit:** merge 88ccfde (branch commit 0e4dbd6). Files: annotate/textread.py, ink/separate.py, annotate/bench_textloss.py (new loss-breakdown tool).
+- **Command:** `python -m sketch2cad.annotate.bench_annotate --n 100 --seed {7400,8000}`; `python -m sketch2cad.bench_ink --n 100 --seed 7400`.
+- **Results (SYNTHETIC, before -> after, 7400 / 8000):** annotations found by a text line 0.449 -> 0.505 / 0.521 -> 0.566; level 2 correct 0.197 -> 0.194 / 0.268 -> 0.268; level 3 correct 0.117 -> 0.112 / 0.194 -> 0.196; wrong but confident (level 2/3) 17/20 -> 16/17 / 17/21 -> 11/14. bench_ink 7400 text P/R 0.820/0.572 -> 0.820/0.576.
+- **Verification by orchestrator:** bench_annotate 8000 and bench_ink 7400 reproduced; default bench_detect classic 7000 identical to the previous main; full suite 583 passed.
+- **Status:** more text found and fewer confident errors; correctness flat. WP8 (0.90/0.90), WP9 (97%) and WP10 (85%) targets NOT met.
+
+## E26. WP21 digital image input (synthetic)
+- **Commit:** merge b6c68c3 (branch commit 516a3d4). Files: digital.py, bench_digital.py, pipeline.py, convert.py, tests/test_digital.py, docs/digital_input.md (also the vector-stroke design note: one standard stroke format, vector PDF converter first).
+- **Command:** `python -m sketch2cad.bench_digital --n 100 --seed 7000 --shapes classic --front both --auto`
+- **Results (SYNTHETIC, width given, fully correct digital vs photo):** classic 7000 78.0% vs 46.0%; varied 7100 29% vs 22% (agent run); annotated 7400 0% vs 1% (agent run). Auto mode picks correctly on 100/100 digital renders and 100/100 photos.
+- **Verification by orchestrator:** classic 7000 digital and auto reproduced (photo 46% on current main vs 45% in the agent's run, which predates the E23 hole change); full suite 622 passed.
+- **Status:** WP21 done-when met on synthetic data. No real tablet export tested. PDF not supported (no renderer installed).
+
+## E27. First real sketch (REAL, n=1, not an accuracy measurement)
+- **Sketch:** s001: card b009 copied by the user in pencil on lined spiral-notebook paper; one photo; development split.
+- **Observations:** on the badly framed photos the page finder cropped to the drawing and ruled lines became ink; on the good photo the page was found and ruled lines dropped out, but the spiral binding and punch holes appeared as ink and faint pencil (top edge, R15 corner, small holes, most small labels) was lost. The pipeline did not rebuild the outline (convex-hull fallback). The card overlay aligns upright (median gap 2.4 mm, 50% of outline on ink), so the automatic check reports mismatch; the user confirmed it is the card's part (`--accept-card`, status `labelled*`).
+- **Status:** one sketch cannot measure accuracy. It shows that light pencil on lined notebook paper is a key real-world weakness. WP16 OPEN.

@@ -1,6 +1,6 @@
 # Current Limitations
 
-*Last updated: 22 December 2026*
+*Last updated: 25 December 2026*
 
 Sketch2CAD is an experimental research prototype and is not yet suitable for production manufacturing workflows.
 
@@ -9,11 +9,14 @@ Sketch2CAD is an experimental research prototype and is not yet suitable for pro
 | Synthetic handwriting recognition (model v0.2, all classes) | 96.4% accuracy (v0.1: 97.4%; target 97.0%, not yet met); 98.4% when restricted to digits. Most errors are 0 vs O and x vs ×, which WP10 must resolve by context |
 | Real handwritten digits (EMNIST test, model v0.2, all classes) | 99.2% accuracy (v0.1: 53%) |
 | Real handwritten digits (EMNIST test, digit-restricted) | 99.2% accuracy (v0.1: 69%) |
-| Fully correct rectangular reconstruction | 48–57% on synthetic drawings |
-| Fully correct complex-shape reconstruction | 18–22% on synthetic drawings (was 9%) |
+| Fully correct rectangular reconstruction | 50–57% on synthetic drawings |
+| Fully correct complex-shape reconstruction | 18–26% on synthetic drawings (was 9%) |
 | Valid complex-shape geometry | 97% on synthetic drawings |
-| Dimension reading and association (WP10, end to end) | 12–19% of dimensions correct end to end on synthetic drawings (seeds 7400 and 8000); 90–95% given perfect text and geometry |
+| Dimension reading and association (WP10, end to end) | 12–19% of dimensions correct end to end on synthetic drawings (seeds 7400 and 8000); 90–95% given perfect text and geometry; a text line is found for only 50–57% of annotations |
 | Constraint solver (WP11, opt-in, synthetic, ground-truth dimensions) | 64–77% fully correct (upper bound); about 1–3% on synthetic annotated photos |
+| U-Net ink classifier (WP13, opt-in, not used by default) | mIoU 0.757 on synthetic drawings (target 0.85); text recall 0.87 vs 0.57 classical; unsafe on drawings without annotations (changes 267 of 300) |
+| Digital image input (WP21, opt-in) | 78% fully correct on simple synthetic parts (photos: 46%); no real tablet export tested; no PDF |
+| Real sketches | 1 labelled sketch (pencil on lined notebook paper); the pipeline could not rebuild its outline; no real accuracy figure yet |
 
 How these numbers were measured (the full history, with commits and conditions, is in [docs/EVALUATION_LOG.md](docs/EVALUATION_LOG.md)):
 
@@ -56,6 +59,8 @@ A constraint solver (WP11) now exists but is off by default and is not yet conne
 ## Real-world validation
 
 End-to-end performance on authentic handwritten engineering sketches has not yet been established. EMNIST evaluates isolated handwritten digits rather than complete engineering drawings.
+
+The first real sketch (pencil on lined notebook paper) exposed weaknesses that synthetic tests did not: faint pencil strokes and small labels are lost, and notebook bindings and punch holes appear as ink. Notebook-paper support is in progress. None of the synthetic figures above are real-world accuracy.
 
 Collection of real sketches is starting. The process is described in [docs/real_data.md](docs/real_data.md). All other figures in this document are synthetic, apart from the EMNIST rows.
 
