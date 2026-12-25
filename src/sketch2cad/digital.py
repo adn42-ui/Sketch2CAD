@@ -245,12 +245,11 @@ def classify_input(img: np.ndarray) -> tuple[str, dict]:
 
     Digital if the image has real transparency, or ALL of:
 
-    * one colour dominates (>= 50% of pixels within 6 levels of the modal colour): a flat canvas, where a
-      photo's page has lighting gradients, noise and a desk around it;
+    * one colour value EXACTLY fills >= 50% of the pixels (a flat canvas; sensor noise, lighting gradients and
+      paper texture make this < ~25% in every synthetic photo, while a digital canvas, even JPEG-compressed,
+      gives >= ~85%);
     * that colour also fills the image border (>= 90% of a border strip within 8 levels): a photo has the
-      desk, not paper, at its edge (when the page fills the frame, photo preprocessing would fail anyway);
-    * the background is flat pixel to pixel (>= 60% of horizontally adjacent pixel pairs identical): no
-      sensor noise.
+      desk, not paper, at its edge (when the page fills the frame, photo preprocessing would fail anyway).
     """
     ev: dict = {"alpha": has_transparency(img)}
     if ev["alpha"]:
@@ -263,9 +262,9 @@ def classify_input(img: np.ndarray) -> tuple[str, dict]:
     strip = np.concatenate([bgr[:b].reshape(-1, 3), bgr[-b:].reshape(-1, 3), bgr[:, :b].reshape(-1, 3),
                             bgr[:, -b:].reshape(-1, 3)])
     border = float((np.abs(strip.astype(np.int16) - bg).max(axis=1) <= 8).mean())
-    s = _sample(bgr)
-    flat = float((s[:, 1:] == s[:, :-1]).all(axis=2).mean())
-    ev.update(dominant_frac=dom, border_frac=border, flat_frac=flat)
-    digital = dom >= 0.5 and border >= 0.9 and flat >= 0.6
+    s = _sample(bgr).reshape(-1, 3).astype(np.int32)
+    exact = float(np.bincount((s[:, 0] << 16) | (s[:, 1] << 8) | s[:, 2]).max() / len(s))
+    ev.update(dominant_frac=dom, border_frac=border, exact_frac=exact)
+    digital = exact >= 0.5 and border >= 0.9
     ev["reason"] = "flat single-colour canvas" if digital else "textured / lit background, as in a photo"
     return ("digital" if digital else "photo"), ev
