@@ -112,10 +112,14 @@ _REC = None
 
 def _one(args):
     global _REC
+    from . import textread as _tr
+    for kv in args[2]:
+        k, v = kv.split("=")
+        setattr(_tr, k, type(getattr(_tr, k))(int(v)) if isinstance(getattr(_tr, k), bool) else float(v))
     if _REC is None:
         _REC = CharRecogniser.load()
     try:
-        return analyse(_REC, *args)
+        return analyse(_REC, args[0], args[1])
     except Exception as exc:
         print(f"sample {args[1]}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return []
@@ -167,6 +171,10 @@ def report(rows: list[dict], header: str) -> str:
     out.append(f"  wrong strings: digit(s) dropped {dropped}, decimal point lost (digits all there) {point_lost}, other {dig_wrong}")
     out.append(f"  of the wrong strings, parse status 'ok' (confident): total {conf_wrong}, digits dropped {conf_dropped}, point lost {conf_point}")
     pts = [r for r in rd if "." in normalise_text(r["text"])]
+    stc = Counter((r["status"], bool(r.get("value_ok"))) for r in rd)
+    out.append("  usable readings (status ok): value right %d, wrong %d; ambiguous: best guess right %d, wrong %d; unreadable %d" % (
+        stc[("ok", True)], stc[("ok", False)], stc[("ambiguous", True)], stc[("ambiguous", False)],
+        sum(v for (k, _), v in stc.items() if k == "unreadable")))
     out.append(f"  point-bearing texts read {len(pts)}: point lost {sum('.' not in normalise_text(r['pred'] or '') for r in pts)}")
     # character-slot count mismatch detail
     cw = [r for r in rd if r["stage"] == "cut wrong"]
@@ -182,6 +190,7 @@ def main(argv=None) -> None:
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--out", default=None)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--set", action="append", default=[], help="NAME=value override of a textread module constant (switches: 0/1)")
     ap.add_argument("--dump", default=None)
     args = ap.parse_args(argv)
     check_seed(args.seed, False)
@@ -190,7 +199,7 @@ def main(argv=None) -> None:
     from concurrent.futures import ProcessPoolExecutor
     rows = []
     with ProcessPoolExecutor(max_workers=args.workers) as ex:
-        for r in ex.map(_one, [(args.seed, i) for i in range(args.n)]):
+        for r in ex.map(_one, [(args.seed, i, args.set) for i in range(args.n)]):
             rows += r
     if args.dump:
         import pickle
