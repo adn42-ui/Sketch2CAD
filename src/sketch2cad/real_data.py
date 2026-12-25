@@ -91,6 +91,8 @@ class Entry:
     drawn_by: str | None = None  # free text, optional
     brief: str | None = None  # id of the printed card this was drawn from (e.g. "b007"), if any
     split: str = "dev"  # "dev" (tune and look freely) or "test" (final test only); fixed at registration
+    accepted_by_user: bool = False  # a person looked at the overlay and confirmed "same part as the card" (--accept-card)
+    accept_reason: str | None = None
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -98,6 +100,10 @@ class Entry:
             del d["drawn_by"]
         if d["brief"] is None:
             del d["brief"]
+        if not d["accepted_by_user"]:
+            del d["accepted_by_user"]
+        if d["accept_reason"] is None:
+            del d["accept_reason"]
         return d
 
     @property
@@ -122,7 +128,7 @@ def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
             problems.append(f"{name}: missing field '{key}'")
         elif (isinstance(d[key], bool) and typ is not bool) or not isinstance(d[key], typ):
             problems.append(f"{name}: '{key}' must be {_type_name(typ)}, got {type(d[key]).__name__}")
-    extra = set(d) - set(_REQUIRED) - {"drawn_by", "brief", "split"}
+    extra = set(d) - set(_REQUIRED) - {"drawn_by", "brief", "split", "accepted_by_user", "accept_reason"}
     if extra:
         problems.append(f"{name}: unknown field(s) {sorted(extra)}")
     if problems:
@@ -143,6 +149,10 @@ def validate_entry_dict(d: object, where: str = "entry") -> list[str]:
         problems.append(f"{name}: 'drawn_by' must be text or null")
     if "brief" in d and d["brief"] is not None and not (isinstance(d["brief"], str) and d["brief"]):
         problems.append(f"{name}: 'brief' must be a card id like 'b007' or null")
+    if "accepted_by_user" in d and not isinstance(d["accepted_by_user"], bool):
+        problems.append(f"{name}: 'accepted_by_user' must be true or false")
+    if "accept_reason" in d and d["accept_reason"] is not None and not isinstance(d["accept_reason"], str):
+        problems.append(f"{name}: 'accept_reason' must be text or null")
     if "split" in d and d["split"] not in SPLITS:
         problems.append(f"{name}: split must be one of {list(SPLITS)}, got {d['split']!r}")
     return problems
@@ -171,6 +181,7 @@ def entry_from_dict(d: dict) -> Entry:
     return Entry(id=d["id"], photos=list(d["photos"]), truth=d["truth"], thickness=float(d["thickness"]),
                  pen=d["pen"], paper=d["paper"], has_dimensions=d["has_dimensions"], notes=d["notes"],
                  status=d["status"], drawn_by=d.get("drawn_by"), brief=d.get("brief"),
+                 accepted_by_user=bool(d.get("accepted_by_user", False)), accept_reason=d.get("accept_reason"),
                  split=d.get("split") or assign_split(d["id"]))
 
 
@@ -363,7 +374,11 @@ def _densify(poly: np.ndarray, step: float) -> np.ndarray:
 
 @dataclass
 class Alignment:
-    """px = scale * R(theta) @ (x, -y) + t  (the -y turns y-up mm into y-down pixels)."""
+    """px = scale * R(theta) @ A @ (x, -y) + t  (the -y turns y-up mm into y-down pixels).
+
+    ``A = [[1, shear], [0, aspect]]`` is identity for a similarity (the default). A card-drawn sketch is fitted with a
+    bounded affine (``ASPECT_LIMITS``, ``MAX_SHEAR``): people copy roughly, they do not trace.
+    """
 
     scale: float  # px per mm
     theta: float  # radians
@@ -371,10 +386,13 @@ class Alignment:
     ty: float
     residual_px: float = 0.0  # median distance of the outline to the nearest ink pixel
     inlier_frac: float = 0.0  # share of the outline within a few stroke widths of ink
+    aspect: float = 1.0  # y scale relative to x scale (in the part's own frame)
+    shear: float = 0.0
 
     def apply(self, pts_mm: np.ndarray) -> np.ndarray:
         c, s = math.cos(self.theta), math.sin(self.theta)
-        x, y = pts_mm[:, 0], -pts_mm[:, 1]
+        v = -pts_mm[:, 1] * self.aspect
+        x, y = pts_mm[:, 0] + self.shear * v, v
         return np.column_stack([self.scale * (c * x - s * y) + self.tx, self.scale * (s * x + c * y) + self.ty])
 
     @property
@@ -391,9 +409,36 @@ def _sample_dt(dt: np.ndarray, px: np.ndarray, cap: float) -> np.ndarray:
     return np.minimum(v, cap)
 
 
+def clean_ink(mask: np.ndarray) -> np.ndarray:
+    """Drop what is not drawing: components touching the page border (spiral binding, page edge, table) and
+    small solid blobs (punched holes, stains). Drawn strokes are thin, so their bounding boxes are mostly empty."""
+    h, w = mask.shape[:2]
+    on = (mask > 0).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(on, connectivity=8)
+    m = 0.02 * max(h, w)
+    keep = np.ones(n, bool)
+    keep[0] = False
+    for i in range(1, n):
+        x, y, cw, ch, area = st[i]
+        touches = x < m or y < m or x + cw > w - m or y + ch > h - m
+        solid = area >= 150 and area / float(cw * ch) >= 0.4 and max(cw, ch) <= 0.08 * max(h, w)
+        if touches or solid:
+            keep[i] = False
+    out = keep[lab]
+    return (out * 255).astype(np.uint8) if out.any() else mask
+
+
 def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: float | None = None,
-                  rotation_deg: float | None = None) -> Alignment:
-    """Best-fit similarity from the pattern (mm) to the ink mask (page px). See the module docstring."""
+                  rotation_deg: float | None = None, search: bool = False) -> Alignment:
+    """Best-fit similarity from the pattern (mm) to the ink mask (page px). See the module docstring.
+
+    ``search``: do not trust ``px_per_mm`` / ``rotation_deg`` (a draft can be wrong). Clean the mask of binding
+    and punched holes, then scan all 4 right-angle rotations and a range of scales (the part fills 30-98 % of the
+    page) over every translation by correlating the outline with the ink distance map, and refine the best few
+    together with the draft's guess. Mirroring is never tried: a mirror image of a part is not what was drawn.
+    """
+    if search:
+        ink_mask = clean_ink(ink_mask)
     h, w = ink_mask.shape[:2]
     dt = cv2.distanceTransform((ink_mask == 0).astype(np.uint8), cv2.DIST_L2, 5).astype(np.float32)
     pts = np.vstack([_densify(c, 1.5) for c in pattern_polylines(pattern)["cut"]])
@@ -418,7 +463,10 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
     # the part cannot be much bigger than the ink, nor tiny compared with it (see cost)
 
     def make(params) -> Alignment:
-        s, th, tx, ty = params
+        s, th, tx, ty = params[:4]
+        if len(params) > 4:
+            return Alignment(abs(s), th, tx, ty, aspect=float(np.clip(math.exp(params[4]), *ASPECT_LIMITS)),
+                             shear=float(np.clip(params[5], -MAX_SHEAR, MAX_SHEAR)))
         return Alignment(abs(s), th, tx, ty)
 
     def box_scale(th: float) -> float:
@@ -452,12 +500,14 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
             for c_px in (ink_c, ink_box_c):
                 p0 = start_for(Alignment(s, th, 0, 0), c_px)
                 cands.append((cost(p0, 80.0), p0))
+    if search:
+        cands += _coarse_candidates(pattern, dt, h, w, ext, cost)
     cands.sort(key=lambda t: t[0])
     best = None
     seen: set[tuple] = set()
     n_runs = 0
     for _, p0 in cands:
-        if n_runs >= 6:
+        if n_runs >= (8 if search else 6):
             break
         key = (round(p0[1] / (math.pi / 8)), round(math.log(p0[0]) / 0.2), round(p0[2] / 60), round(p0[3] / 60))
         if key in seen:
@@ -473,12 +523,52 @@ def fit_alignment(pattern: FlatPattern, ink_mask: np.ndarray, *, px_per_mm: floa
         c = cost(x, 20.0)
         if best is None or c < best[0]:
             best = (c, x)
-    a = make(best[1])
+    x = best[1]
+    if search:  # bounded affine refinement: same part, drawn a little stretched or skewed
+        x = np.concatenate([x, [0.0, 0.0]])
+        for cap, k in ((20.0, 1.0), (10.0, 0.5)):
+            steps = np.array([0.03 * x[0], 0.02, 8.0, 8.0, 0.06, 0.04]) * k
+            sim = [x] + [x + np.eye(6)[i] * steps[i] for i in range(6)]
+            r = minimize(cost, x, args=(cap,), method="Nelder-Mead",
+                         options={"xatol": 1e-3, "fatol": 1e-4, "maxiter": 900, "initial_simplex": np.array(sim)})
+            x = r.x
+    a = make(x)
     d = _sample_dt(dt, a.apply(pts), 1e6)
     stroke = max(2.0, 0.003 * max(h, w))
     a.residual_px = float(np.median(d))
     a.inlier_frac = float(np.mean(d < 2 * stroke))
     return a
+
+
+def _coarse_candidates(pattern: FlatPattern, dt: np.ndarray, h: int, w: int, ext: np.ndarray, cost,
+                       keep: int = 16) -> list[tuple[float, list[float]]]:
+    """Exhaustive start points: 4 rotations x geometric scales x all translations (template correlation)."""
+    dtc = np.minimum(dt, 30.0).astype(np.float32)
+    polys = pattern_polylines(pattern)["cut"]
+    ext_max = float(max(ext))
+    lo, hi = 0.3 * min(h, w), 0.98 * max(h, w)
+    out: list[tuple[float, float, list[float]]] = []
+    for k in range(4):
+        th = k * math.pi / 2
+        for s in np.geomspace(lo / ext_max, hi / ext_max, 14):
+            a0 = Alignment(float(s), th, 0.0, 0.0)
+            tp = [a0.apply(p) for p in polys]
+            allp = np.vstack(tp)
+            mn = allp.min(axis=0)
+            tw, tho = (int(math.ceil(v)) + 3 for v in (allp.max(axis=0) - mn))
+            if tw >= w or tho >= h:
+                continue
+            tpl = np.zeros((tho, tw), np.uint8)
+            for p in tp:
+                cv2.polylines(tpl, [np.round(p - mn + 1).astype(np.int32)], False, 1, 1)
+            n = float(tpl.sum())
+            if n < 10:
+                continue
+            res = cv2.matchTemplate(dtc, tpl.astype(np.float32), cv2.TM_CCORR) / n
+            _, _, (x0, y0), _ = cv2.minMaxLoc(-res)  # location of the smallest mean distance
+            out.append((float(res[y0, x0]), 0.0, [float(s), th, x0 + mn[0] * -1 + 1.0, y0 + mn[1] * -1 + 1.0]))
+    out.sort(key=lambda t: t[0])
+    return [(cost(p0, 80.0), p0) for _, _, p0 in out[:keep]]
 
 
 def _simplex(x: np.ndarray) -> np.ndarray:
@@ -500,6 +590,8 @@ def draw_overlay(page: np.ndarray, pattern: FlatPattern, a: Alignment, label: st
             pts = np.round(a.apply(poly) * 16).astype(np.int32).reshape(-1, 1, 2)
             cv2.polylines(img, [pts], False, color, thick, cv2.LINE_AA, shift=4)
     cap = f"{label}  fit: median gap {a.residual_mm:.1f} mm, {100 * a.inlier_frac:.0f}% of outline on ink"
+    if a.aspect != 1.0 or a.shear != 0.0:
+        cap += f", aspect x{a.aspect:.2f}, shear {a.shear:+.2f}"
     cv2.rectangle(img, (0, 0), (img.shape[1], 30), (255, 255, 255), -1)
     cv2.putText(img, cap, (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 1, cv2.LINE_AA)
     cv2.putText(img, "red = cut, green = bend", (8, img.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
@@ -515,10 +607,10 @@ def _write_jpg(path: Path, img: np.ndarray) -> None:
 
 
 def write_overlay(photo: Path, pattern: FlatPattern, out: Path, label: str, *, px_per_mm: float | None = None,
-                  rotation_deg: float | None = None) -> Alignment:
+                  rotation_deg: float | None = None, search: bool = False) -> Alignment:
     """Rectify the photo, fit the pattern onto it and write the overlay JPEG. Returns the alignment."""
     pre = preprocess(_read_image(photo))
-    a = fit_alignment(pattern, pre.mask, px_per_mm=px_per_mm, rotation_deg=rotation_deg)
+    a = fit_alignment(pattern, pre.mask, px_per_mm=px_per_mm, rotation_deg=rotation_deg, search=search)
     _write_jpg(out, draw_overlay(pre.page, pattern, a, label))
     return a
 
@@ -535,13 +627,16 @@ BRIEFS_DIR = "briefs"  # under the data root
 # these if good drawings get "mismatch").
 BRIEF_MIN_ON_INK = 0.6
 BRIEF_MIN_GAP_MM = 3.0
+ASPECT_LIMITS = (0.80, 1.25)  # card sketches: how much taller/wider than the card the drawing may be
+MAX_SHEAR = 0.10
 BRIEF_GAP_FRAC = 0.03  # of the part's longer side
 
 
 def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, width_mm: float | None = None,
                height_mm: float | None = None, thickness: float = 1.0, pen: str = "pen", paper: str = "plain",
                has_dimensions: bool = True, notes: str = "", drawn_by: str | None = None,
-               brief: str | None = None, briefs_dir: str | Path | None = None, log=print) -> Entry:
+               brief: str | None = None, briefs_dir: str | Path | None = None, accept_card: bool = False,
+               log=print) -> Entry:
     """Copy photos into ``<root>/<id>/``, make a draft DXF from the first readable one and index the sketch.
 
     With ``brief`` ("b007"): the sketch was drawn from that printed card (see ``make_briefs``), so its
@@ -550,6 +645,8 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
     """
     root = Path(root)
     bdir = None
+    if accept_card and not brief:
+        raise RealDataError("--accept-card only applies to a sketch drawn from a card: give --brief bNNN")
     if brief:
         bdir = Path(briefs_dir) if briefs_dir else root / BRIEFS_DIR
         bdir = bdir / brief
@@ -631,7 +728,7 @@ def add_sketch(root: str | Path, photos: list[str | Path], sketch_id: str, *, wi
         raise
     save_index(entries + [entry], root)
     if bdir is not None:
-        rep = validate_ids(root, [sketch_id])[0]
+        rep = validate_ids(root, [sketch_id], accept_card=accept_card)[0]
         for line in _fmt_report(rep).splitlines():
             log(line)
         entry = next(e for e in load_index(root) if e.id == sketch_id)
@@ -701,7 +798,7 @@ def validate_entry(root: str | Path, entry: Entry, *, write_overlays: bool = Tru
         try:
             rep.alignment = write_overlay(photo, pattern, root / entry.id / "truth_overlay.jpg",
                                           f"TRUTH ({entry.id})", px_per_mm=meta.get("px_per_mm"),
-                                          rotation_deg=meta.get("rotation_deg"))
+                                          rotation_deg=meta.get("rotation_deg"), search=bool(entry.brief))
             break
         except PaperNotFound as e:
             rep.warnings.append(f"{name}: page not found, no overlay from this photo ({e})")
@@ -713,6 +810,8 @@ def validate_entry(root: str | Path, entry: Entry, *, write_overlays: bool = Tru
     if a is not None:
         rep.info["fit_gap_mm"] = a.residual_mm
         rep.info["fit_on_ink"] = a.inlier_frac
+        if entry.brief:
+            rep.info["fit_aspect"], rep.info["fit_shear"] = a.aspect, a.shear
         if a.inlier_frac < 0.5:
             rep.warnings.append(f"only {100 * a.inlier_frac:.0f}% of the outline lies on the drawn lines: open "
                                 "truth_overlay.jpg and look for a wrong dimension, a missing feature or a shifted part")
@@ -729,11 +828,19 @@ def _brief_fit_ok(rep: ValidationReport) -> bool:
     return a.inlier_frac >= BRIEF_MIN_ON_INK and a.residual_mm <= max(BRIEF_MIN_GAP_MM, BRIEF_GAP_FRAC * size)
 
 
-def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verified: bool = False) -> list[ValidationReport]:
+def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verified: bool = False,
+                 accept_card: bool = False) -> list[ValidationReport]:
     """Validate the given entries (all that have a truth.dxf if None) and update their status."""
     root = Path(root)
     entries = load_index(root)
     by_id = {e.id: e for e in entries}
+    if accept_card:
+        if not ids:
+            raise RealDataError("--accept-card needs an explicit sketch id (you confirm one overlay at a time)")
+        for i in ids:
+            if i in by_id and not by_id[i].brief:
+                raise RealDataError(f"{i}: --accept-card only applies to sketches drawn from a card (no 'brief' "
+                                    "recorded); fix truth.dxf instead")
     if ids:
         for i in ids:
             if i not in by_id:
@@ -747,7 +854,23 @@ def validate_ids(root: str | Path, ids: list[str] | None = None, *, mark_verifie
             continue
         rep = validate_entry(root, e)
         reports.append(rep)
-        if rep.ok:
+        if rep.ok and e.brief and "fit_aspect" in rep.info:
+            tag = f"[card fit: aspect x{rep.info['fit_aspect']:.2f}, shear {rep.info['fit_shear']:+.2f}]"
+            e.notes = (re.sub(r"\s*\[card fit:[^\]]*\]", "", e.notes) + " " + tag).strip()
+        if rep.ok and accept_card:
+            if rep.alignment is None:
+                raise RealDataError(f"{e.id}: no overlay could be made, so there is nothing to accept; retake the photo")
+            a = rep.alignment
+            e.accepted_by_user = True
+            e.accept_reason = (f"same part as card {e.brief}, drawn freely; automatic fit gap {a.residual_mm:.1f} mm, "
+                               f"on-ink {a.inlier_frac:.2f}")
+            if e.status != "verified":
+                e.status = "labelled"
+            rep.warnings.append(f"accepted by you: {e.accept_reason}")
+        elif rep.ok and e.brief and e.accepted_by_user:
+            if mark_verified:
+                e.status = "verified"  # accepted earlier: re-validating keeps the status
+        elif rep.ok:
             if e.brief and not _brief_fit_ok(rep):
                 # drawn from a card, so the card's truth is only trusted if it lines up with the drawing
                 if rep.alignment is not None:
@@ -773,6 +896,8 @@ def _fmt_report(r: ValidationReport) -> str:
         if "fit_gap_mm" in i:
             lines.append(f"  overlay fit: median gap {i['fit_gap_mm']:.1f} mm, {100 * i['fit_on_ink']:.0f}% of outline "
                          "on ink (see truth_overlay.jpg)")
+        if "fit_aspect" in i:
+            lines.append(f"  card fit: aspect change x{i['fit_aspect']:.2f}, shear {i['fit_shear']:+.2f}")
     lines += [f"  error: {e}" for e in r.errors]
     lines += [f"  warning: {w}" for w in r.warnings]
     return "\n".join(lines)
@@ -780,7 +905,7 @@ def _fmt_report(r: ValidationReport) -> str:
 
 def _table(entries: list[Entry]) -> str:
     rows = [("id", "status", "split", "brief", "photos", "pen", "paper", "dims", "t(mm)", "drawn_by")]
-    rows += [(e.id, e.status, e.split, e.brief or "", str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
+    rows += [(e.id, e.status + ("*" if e.accepted_by_user else ""), e.split, e.brief or "", str(len(e.photos)), e.pen, e.paper, "yes" if e.has_dimensions else "no",
               f"{e.thickness:g}", e.drawn_by or "") for e in entries]
     w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
@@ -1042,6 +1167,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--brief", default=None, metavar="bNNN",
                    help="the card this was drawn from: truth, size, thickness and dimensions come from it")
     a.add_argument("--briefs-dir", default=None, help="where the cards are (default <root>/briefs)")
+    a.add_argument("--accept-card", action="store_true", help="with --brief: accept the card's truth without the "
+                   "automatic fit passing (only after looking at truth_overlay.jpg)")
 
     b = sub.add_parser("brief", help="make printable part cards (with their truth DXF already made)")
     b.add_argument("--n", type=int, default=30)
@@ -1051,6 +1178,9 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("validate", help="check truth.dxf, write truth_overlay.jpg, set status")
     v.add_argument("id", nargs="?")
     v.add_argument("--verified", action="store_true", help="after eyeballing the overlay, mark as verified")
+    v.add_argument("--accept-card", action="store_true",
+                   help="card sketches only: you looked at truth_overlay.jpg and it is the card's part, drawn freely "
+                        "(or too faint for the automatic fit): set labelled and record the fit")
 
     sub.add_parser("list", help="table of sketches and statuses")
     sub.add_parser("stats", help="counts by shape family, pen, paper")
@@ -1061,7 +1191,8 @@ def main(argv: list[str] | None = None) -> int:
             e = add_sketch(args.root, args.photos, args.id, width_mm=args.width_mm, height_mm=args.height_mm,
                            thickness=args.thickness, pen=args.pen, paper=args.paper,
                            has_dimensions=not args.no_dimensions, notes=args.notes, drawn_by=args.drawn_by,
-                           brief=args.brief, briefs_dir=args.briefs_dir, log=lambda m: print(m))
+                           brief=args.brief, briefs_dir=args.briefs_dir, accept_card=args.accept_card,
+                           log=lambda m: print(m))
             d = Path(args.root) / e.id
             print(f"Added '{e.id}' ({len(e.photos)} photo(s)), status {e.status}, split {e.split}.")
             if e.split == "test":
@@ -1080,7 +1211,8 @@ def main(argv: list[str] | None = None) -> int:
                   "photograph it, then: add photo.jpg --id sNNN --brief bNNN")
             return 0
         if args.cmd == "validate":
-            reps = validate_ids(args.root, [args.id] if args.id else None, mark_verified=args.verified)
+            reps = validate_ids(args.root, [args.id] if args.id else None, mark_verified=args.verified,
+                               accept_card=args.accept_card)
             if not reps:
                 print("nothing to validate: no entry has a truth.dxf yet")
                 return 0

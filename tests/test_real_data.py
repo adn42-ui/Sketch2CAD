@@ -407,3 +407,94 @@ def test_add_brief_unknown_card(root, tmp_path):
     with pytest.raises(rd.RealDataError, match="not found"):
         rd.add_sketch(root, [tmp_path / "in" / "p.jpg"], "s003", brief="b999", briefs_dir=tmp_path / "nowhere")
     assert not (root / "s003").exists()
+
+
+def test_clean_ink_drops_border_components_and_solid_blobs():
+    m = np.zeros((400, 500), np.uint8)
+    m[:, 0:20] = 255  # spiral binding along the left border
+    cv2.circle(m, (60, 200), 12, 255, -1)  # punched hole
+    cv2.rectangle(m, (150, 100), (400, 300), 255, 2)  # the drawing
+    out = rd.clean_ink(m)
+    assert out[200, 5] == 0 and out[200, 60] == 0 and out[100, 200] == 255
+
+
+def test_search_alignment_survives_wrong_draft_guess_and_binding(tmp_path):
+    """With a card the fit must not rely on the draft: 90 degrees off and a scale 30 % off still aligns."""
+    pattern, _ = rd.brief_pattern(4)
+    rng = np.random.default_rng([4, 9])
+    info = make_render_info(pattern, 4.0, margin_mm=25.0)
+    sketch, _ = sketchify(pattern, info, rng)
+    photo, _, _ = photograph(sketch, rng)
+    cv2.imwrite(str(tmp_path / "p.jpg"), photo)
+    from sketch2cad.preprocess import preprocess
+
+    pre = preprocess(photo)
+    mask = pre.mask.copy()
+    mask[:, :25] = 255  # a spiral-binding strip on the left edge
+    good = rd.fit_alignment(pattern, pre.mask, search=True)
+    ppm = good.scale
+    bad = rd.fit_alignment(pattern, mask, px_per_mm=ppm * 1.3, rotation_deg=90.0, search=True)
+    for a in (good, bad):
+        assert a.inlier_frac >= 0.8 and a.residual_mm < 2.0, (a.inlier_frac, a.residual_mm)
+    assert abs(bad.scale / ppm - 1) < 0.08
+
+
+def _card_mask(number: int):
+    from sketch2cad.preprocess import preprocess
+
+    pattern, _ = rd.brief_pattern(number)
+    rng = np.random.default_rng([number, 9])
+    sketch, _ = sketchify(pattern, make_render_info(pattern, 4.0, margin_mm=25.0), rng)
+    photo, _, _ = photograph(sketch, rng)
+    return pattern, preprocess(photo).mask
+
+
+def _fits(pattern, mask) -> tuple[bool, rd.Alignment]:
+    a = rd.fit_alignment(pattern, mask, search=True)
+    rep = rd.ValidationReport("x", True, info=rd.describe(pattern), alignment=a)
+    return rd._brief_fit_ok(rep), a
+
+
+def test_card_fit_accepts_a_stretched_drawing_but_not_a_different_part():
+    p4, m4 = _card_mask(4)
+    ok, a = _fits(p4, m4)
+    assert ok and abs(a.aspect - 1) < 0.08
+    stretched = cv2.resize(m4, (m4.shape[1], int(m4.shape[0] * 1.12)), interpolation=cv2.INTER_NEAREST)
+    ok, a = _fits(p4, stretched)  # same part, drawn 12 % too tall
+    assert ok, (a.inlier_frac, a.residual_mm, a.aspect)
+    assert rd.ASPECT_LIMITS[0] <= a.aspect <= rd.ASPECT_LIMITS[1] and abs(a.shear) <= rd.MAX_SHEAR
+    p3, m3 = _card_mask(3)
+    ok, a = _fits(p4, m3)  # a different part must still fail
+    assert not ok, (a.inlier_frac, a.residual_mm, a.aspect)
+
+
+def test_accept_card_requires_a_brief(root, tmp_path):
+    _card_photo(4, tmp_path / "in" / "a.jpg")
+    with pytest.raises(rd.RealDataError, match="--accept-card"):
+        rd.add_sketch(root, [tmp_path / "in" / "a.jpg"], "s001", accept_card=True, log=lambda m: None)
+    assert not (root / "s001").exists()
+    root.mkdir(exist_ok=True)
+    (root / "index.json").write_text(json.dumps([_entry_dict()]), encoding="utf-8")  # an entry without a brief
+    with pytest.raises(rd.RealDataError, match="only applies to sketches drawn from a card"):
+        rd.validate_ids(root, ["s1"], accept_card=True)
+    with pytest.raises(rd.RealDataError, match="explicit sketch id"):
+        rd.validate_ids(root, None, accept_card=True)
+
+
+def test_accept_card_sets_labelled_records_fit_and_roundtrips(cards, root, tmp_path):
+    out, _ = cards
+    _card_photo(4, tmp_path / "in" / "q.jpg")
+    e = rd.add_sketch(root, [tmp_path / "in" / "q.jpg"], "s002", brief="b003", briefs_dir=out, log=lambda m: None)
+    assert e.status == "mismatch" and not e.accepted_by_user  # without the flag nothing changes
+    (rep,) = rd.validate_ids(root, ["s002"], accept_card=True)
+    e = rd.load_index(root, check_files=True)[0]
+    assert e.status == "labelled" and e.accepted_by_user
+    assert e.accept_reason.startswith("same part as card b003, drawn freely; automatic fit gap ")
+    assert f"on-ink {rep.alignment.inlier_frac:.2f}" in e.accept_reason
+    raw = json.loads((root / "index.json").read_text(encoding="utf-8"))[0]
+    assert raw["accepted_by_user"] is True and raw["accept_reason"] == e.accept_reason and raw["brief"] == "b003"
+    assert rd._table([e]).splitlines()[1].split()[1] == "labelled*"
+    rd.validate_ids(root, ["s002"])  # a plain re-validate keeps the accepted status
+    assert rd.load_index(root)[0].status == "labelled"
+    assert rd.validate_entry_dict(raw) == []
+    assert any("accepted_by_user" in p for p in rd.validate_entry_dict({**raw, "accepted_by_user": "yes"}))
