@@ -348,6 +348,12 @@ for e in load_index("data/real", split="dev"):   # "test" needs final_test=True
 
 ### How the overlay is aligned
 
+For sketches drawn from a card (`--brief`) the fit does not trust the draft: spiral binding, punched holes and
+border components are removed from the ink, then all four right-angle rotations and part sizes from 30 to 98 % of the
+page are scanned over every position, and the best few are refined (the draft's own guess is one more start). Only a
+similarity is fitted, so a drawing whose proportions differ from the card (say 7 % taller) can still be `mismatch`:
+fix `truth.dxf` to what you drew.
+
 The photo is flattened with the normal page detection (the page corners become a rectangle). The
 DXF has no idea where it sits on that page, so a similarity transform (one scale, a rotation and a
 shift; never a mirror) from DXF millimetres to page pixels is fitted: the transform that puts the
