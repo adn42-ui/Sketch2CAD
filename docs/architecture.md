@@ -299,6 +299,7 @@ worktree.
 |---|---|---|---|---|
 | 15 | Collection protocol + index format + labelling guide | `docs/real_data.md` | The user can label one sketch in ≤ 10 min | 5 |
 | 16 | Real benchmark + fix the top domain-gap failures (tune sim if needed) | `bench/`, sim modules | Real fully-correct within 15 points of synthetic | 15, 12, user's photos |
+| 21 | Digital image input: PNG/JPG/screenshots (and PDF if a renderer is installed) from drawing apps, opt-in `--digital` / auto-detect, no page finding | `digital.py`, `pipeline.py`, `bench_digital.py` | Synthetic digital renders score no worse than the same patterns as photos; photo default byte-identical | 12 |
 
 ### M6 App (week 4–5)
 | WP | What | Files | Done when | Needs |
@@ -306,11 +307,21 @@ worktree.
 | 17 | PySide6 app: camera / file input, steady-frame trigger, overlay, export | `app/` | Live demo on the laptop camera | 12 |
 | 18 | Review/edit tools (role change, delete, type a value → re-solve) | `app/` | Edit → re-solve → export round trip | 17 |
 | 19 | Performance pass to hit the real-time budget | various | ≥ 10 fps overlay, ≤ 1.5 s solve | 17 |
+| 22 | Vector stroke input for tablet users, as an app input option. App-independent by design: every export (vector PDF first, which covers GoodNotes/Notability/OneNote; then SVG, InkML) is converted by a small per-format converter into ONE standard stroke format that the stroke reader consumes; raster-only exports fall back to WP21. Plan in `docs/digital_input.md` | `vector.py`, `pipeline.py`, `app/` | A vector export gives the same DXF as a photo of the same part (synthetic); one real tablet export converts | 17, 21 |
 
 ### M7 Write-up (week 5)
 | WP | What | Files | Done when | Needs |
 |---|---|---|---|---|
-| 20 | README overhaul, architecture figures, results tables, limitations, demo video script | `README.md`, `docs/` | — | all |
+| 20 | README overhaul, architecture figures, results tables, limitations, demo video script | `README.md`, `docs/` | — | all (incl. 21, 22) |
+
+### M8 Folding into 3D (future; starts only after M1–M7 meet their goals)
+Builds on what the pipeline already extracts: the flat pattern, bend lines, bend direction and angle, bend
+radius and sheet thickness. Nothing in M1–M7 waits on it.
+| WP | What | Files | Done when | Needs |
+|---|---|---|---|---|
+| 23 | Bend model: bend allowance / K-factor, bend regions from bend lines, fold order; flat ↔ folded consistency checks | `fold.py` | Folding then unfolding a synthetic part reproduces the flat pattern within 0.1 mm | 11, 20 |
+| 24 | 3D sheet-metal solid from the folded model; STEP export (choose a library then; no new heavy dependency without asking) | `fold.py`, `export3d.py` | Synthetic parts export valid STEP that opens in a CAD viewer; thickness and angles match the notes | 23 |
+| 25 | 3D preview and export in the app; conflict report for unfoldable or self-intersecting parts | `app/` | Photo → flat DXF + folded STEP in one run on real sketches | 17, 24 |
 
 Critical path: 1 → 3 → 4 → 7 → 10 → 11 → 12 → 17. Real-photo collection
 (15/16) is the main risk and needs the user's sketches early.
