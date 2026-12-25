@@ -293,8 +293,8 @@ def _multi_words(pieces: list[Comp], words: list[list[int]], H: float, w: float)
         if len(g) < 2 or not _consistent_word(pieces, g):
             continue
         mx = max(pieces[i].short for i in g)
-        if mx >= 0.28 * H and mx >= 1.4 * w:
-            cand.append(k)
+        if mx >= 0.28 * H and mx >= 1.4 * w and sum(_solid_bar(pieces[i]) for i in g) <= 0.5 * len(g):
+            cand.append(k)  # (a row of filled convex blobs is a row of dots or dashes, not handwriting)
     if len(cand) < NOTE_MULTI_MIN:
         return []
     hs = [_glyph_h(pieces, words[k]) for k in cand]
@@ -708,7 +708,7 @@ MERGE_MIN_LEN, MERGE_GAP = 1.5, 8.0  # collinear long segments with a gap of up 
 CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most this many glyph heights
 EXT_CORNER_RUN = 0.3  # an extension line ends where ink stands beside it for this many glyph heights
 EXT_CORNER_STROKES = 0.6  # ... or this many stroke widths, whichever is less (a part edge meeting the line is only a stroke wide; round 1: 1e9)
-NOTE_MULTI_MIN, NOTE_MULTI_SPREAD = 2, 1.8  # text-only acceptance by several agreeing short words (0 = off)
+NOTE_MULTI_MIN, NOTE_MULTI_SPREAD = 0, 1.8  # text-only acceptance by several agreeing short words (0 = off)
 SOLID_BLOB_LS = 3.0  # a filled convex blob is a thick dash unless it is shorter than this many widths (0 = old rule: always)
 TRIM_ROWS = False  # drop a stray member from a row that is not valid as a whole (round 3)
 TRIM_WORDS = True  # cut stray pieces (line dashes, arcs) off a word instead of rejecting it (round 3)
