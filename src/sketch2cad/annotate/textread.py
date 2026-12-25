@@ -33,9 +33,11 @@ from ..ink.classes import TextBox
 from .parse import DEFAULT, ParseParams, ParsedText, Reading, canonical_text, classify, interpret, parse_probs
 from .recognise import CharRecogniser, group_crops, REJECT_INDEX
 
+SPLIT_WIDES = (0.9,)  # glyph-width thresholds (in H) of the extra cut hypotheses
+GAP_ABS, GAP_REL = 0.3, 0.2  # gap rule: wider than GAP_ABS H and GAP_REL H wider than the tightest gap
 GAP_RULE = True  # doubt a number with an unexplained wide gap (round 3)
 SPLIT_HYPOTHESIS = True  # also read with narrower touching glyphs cut (round 3)
-OVERHANG_CHECK = True  # word boxes extend beyond the cut characters: doubt (round 3)
+OVERHANG_CHECK = False  # (tried: costs usable correct readings, prevents no wrong one) # word boxes extend beyond the cut characters: doubt (round 3)
 TOUCH_RESCUE = True  # rescue glyphs fused to a line (WP8/9 round 3); False = old behaviour
 MARGIN = 0.1  # of the glyph height, like the ground-truth boxes
 
@@ -403,7 +405,7 @@ def stop_suspicion(chars, H: float) -> list[int]:
         gs = np.array([b[0] - a[1] for a, b in zip(chars[:-1], chars[1:])])
         if len(gs) >= 2:
             lo = float(max(gs.min(), 0.0))
-            hits = [i for i, g in enumerate(gs) if g > 0.2 * H and g >= lo + 0.15 * H]
+            hits = [i for i, g in enumerate(gs) if g > GAP_ABS * H and g >= lo + GAP_REL * H]
             if hits:
                 return sorted({j for i in hits for j in (i, i + 1)})
     if len(tall) < 3:
@@ -510,17 +512,24 @@ def read_line(rec: CharRecogniser, gray: np.ndarray, ink: np.ndarray, boxes: lis
     rival = None
     if SPLIT_HYPOTHESIS:
         # touching glyphs narrower than the usual cut threshold ("28" in a pen that blurs): read the
-        # line again with every such component cut, keep the better reading, and when the two readings
-        # disagree about the value say so instead of picking silently
-        chars2 = segment_chars(ink, boxes, ids, gray, wide=0.9)[0]
-        if len(chars2) != len(chars):
-            alt = _hypothesis(rec, gray, chars2, d, nrm, H, params)
-            a, b = best[4], alt[4]
-            if (alt[0][0], _per_slot(b, len(chars2))) > (best[0][0], _per_slot(a, len(chars))):
-                best, alt, chars, chars2 = alt, best, chars2, chars
-                a, b = b, a
+        # line again with every such component cut (at each threshold of SPLIT_WIDES), keep the best
+        # reading per slot, and when readings disagree about the value say so instead of picking silently
+        seen = {len(chars)}
+        hyps = [(best, chars)]
+        for wd in SPLIT_WIDES:
+            ch2 = segment_chars(ink, boxes, ids, gray, wide=wd)[0]
+            if len(ch2) in seen or not ch2:
+                continue
+            seen.add(len(ch2))
+            hyps.append((_hypothesis(rec, gray, ch2, d, nrm, H, params), ch2))
+        hyps.sort(key=lambda h: (h[0][0][0], _per_slot(h[0][4], len(h[1]))), reverse=True)
+        best, chars = hyps[0]
+        a = best[4]
+        for h, _c in hyps[1:]:
+            b = h[4]
             if a.status != "unreadable" and b.status != "unreadable" and (a.kind, a.value, a.count) != (b.kind, b.value, b.count):
                 rival = b
+                break
     _, flip, polys, probs, pt = best
     if rival is not None and pt.status == "ok":
         first = Reading(pt.text, pt.kind, pt.value, pt.count, pt.extra, pt.best_prob, "")

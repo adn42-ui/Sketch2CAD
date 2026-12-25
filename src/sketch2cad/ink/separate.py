@@ -234,7 +234,8 @@ def _group_words(comps: list[Comp], w: float, size: float):
             c = comps[g[0]]
             # a blob of touching glyphs (wider than tall) is a word on its own
             if (c.long >= 1.75 * c.short and max(2.2 * w, 0.0075 * size * 0.6) <= c.short <= GLYPH_MAX * size
-                    and c.long <= 5.0 * c.short and not _is_arc(c, w) and not _has_loop(c, w) and not _solid_bar(c)):
+                    and c.long <= 5.0 * c.short and not _is_arc(c, w) and not _has_loop(c, w)
+                    and not (_solid_bar(c) and c.long >= SOLID_BLOB_LS * c.short)):
                 words.append(g)
                 in_word.add(g[0])
             continue
@@ -708,6 +709,7 @@ CLUSTER_GAP = 0.6  # glyph-fragment clusters: link pieces whose gap is at most t
 EXT_CORNER_RUN = 0.3  # an extension line ends where ink stands beside it for this many glyph heights
 EXT_CORNER_STROKES = 0.6  # ... or this many stroke widths, whichever is less (a part edge meeting the line is only a stroke wide; round 1: 1e9)
 NOTE_MULTI_MIN, NOTE_MULTI_SPREAD = 2, 1.8  # text-only acceptance by several agreeing short words (0 = off)
+SOLID_BLOB_LS = 3.0  # a filled convex blob is a thick dash unless it is shorter than this many widths (0 = old rule: always)
 TRIM_ROWS = False  # drop a stray member from a row that is not valid as a whole (round 3)
 TRIM_WORDS = True  # cut stray pieces (line dashes, arcs) off a word instead of rejecting it (round 3)
 BAND_PAD = 1.6  # half-width margin (px) of the band cut out around a straight segment before the second word look
